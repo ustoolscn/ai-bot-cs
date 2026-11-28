@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"ai-bot/backend/internal/knowledge"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -99,11 +100,17 @@ type knowledgeMapPoint struct {
 }
 
 type knowledgeDocumentChunk struct {
-	ID         string `json:"id"`
-	ChunkIndex int    `json:"chunkIndex"`
-	Content    string `json:"content"`
-	HasImage   bool   `json:"hasImage"`
-	ImageUrl   string `json:"imageUrl,omitempty"`
+	ID             string `json:"id"`
+	ChunkIndex     int    `json:"chunkIndex"`
+	Content        string `json:"content"`
+	HasImage       bool   `json:"hasImage"`
+	ImageUrl       string `json:"imageUrl,omitempty"`
+	Heading        string `json:"heading,omitempty"`
+	ParentContent  string `json:"parentContent,omitempty"`
+	ParentIndex    int    `json:"parentIndex,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	ContextSummary string `json:"contextSummary,omitempty"`
+	CharCount      int    `json:"charCount"`
 }
 
 type mapRawVectorItem struct {
@@ -120,12 +127,13 @@ func (a *App) getKBMap(c *gin.Context) {
 	}
 
 	var name, desc, profileID, embeddingModel string
+	var chunkSettingsRaw json.RawMessage
 	var docCount, readyDocCount, entryCount, readyEntryCount, chunkCount, unreadNegative int64
 	var boundAgentsRaw, boundConvsRaw json.RawMessage
 	var isDefaultLearning bool
 
 	err := a.db.QueryRow(c, `
-		SELECT k.name, k.description, COALESCE(k.embedding_profile_id::text,''), k.embedding_model,
+		SELECT k.name, k.description, COALESCE(k.embedding_profile_id::text,''), k.embedding_model, k.chunk_settings,
 			COALESCE((SELECT json_agg(json_build_object('id',s.id::text,'name',s.name) ORDER BY s.name,s.id)
 				FROM bot_services s LEFT JOIN system_settings g ON g.key='agent_settings'
 				WHERE COALESCE(s.settings->'knowledgeBaseIds',g.value->'knowledgeBaseIds') ? k.id::text
@@ -144,7 +152,7 @@ func (a *App) getKBMap(c *gin.Context) {
 			COALESCE((SELECT value->>'learningKnowledgeBaseId' FROM system_settings WHERE key='agent_settings'), '') = k.id::text
 		FROM knowledge_bases k WHERE k.id=$1
 	`, kbID).Scan(
-		&name, &desc, &profileID, &embeddingModel,
+		&name, &desc, &profileID, &embeddingModel, &chunkSettingsRaw,
 		&boundAgentsRaw, &boundConvsRaw,
 		&docCount, &readyDocCount, &entryCount, &readyEntryCount, &chunkCount, &unreadNegative, &isDefaultLearning,
 	)
@@ -412,6 +420,7 @@ func (a *App) getKBMap(c *gin.Context) {
 		"description":            desc,
 		"embeddingProfileId":     profileID,
 		"embeddingModel":         embeddingModel,
+		"chunkSettings":          knowledge.ParseChunkConfig(chunkSettingsRaw),
 		"documentCount":          docCount,
 		"readyDocumentCount":     readyDocCount,
 		"entryCount":             entryCount,
@@ -438,11 +447,16 @@ func (a *App) listDocumentChunks(c *gin.Context) {
 	}
 	rows, err := a.db.Query(c, `
 		SELECT c.id::text, c.chunk_index, c.content,
-			EXISTS(SELECT 1 FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id) AS has_image
+			EXISTS(SELECT 1 FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id) AS has_image,
+			COALESCE(c.metadata->>'heading', '') AS heading,
+			COALESCE(c.metadata->>'parentContent', '') AS parent_content,
+			COALESCE((c.metadata->>'parentIndex')::int, 0) AS parent_index,
+			COALESCE(c.metadata->>'mode', '') AS mode,
+			COALESCE(c.metadata->>'contextSummary', '') AS context_summary
 		FROM knowledge_chunks c
 		WHERE c.knowledge_base_id=$1 AND c.document_id=$2
 		ORDER BY c.chunk_index ASC
-		LIMIT 200
+		LIMIT 400
 	`, kbID, docID)
 	if err != nil {
 		fail(c, 500, "database_error", "读取文档分块失败")
@@ -453,7 +467,8 @@ func (a *App) listDocumentChunks(c *gin.Context) {
 	chunks := make([]knowledgeDocumentChunk, 0)
 	for rows.Next() {
 		var item knowledgeDocumentChunk
-		if err := rows.Scan(&item.ID, &item.ChunkIndex, &item.Content, &item.HasImage); err == nil {
+		if err := rows.Scan(&item.ID, &item.ChunkIndex, &item.Content, &item.HasImage, &item.Heading, &item.ParentContent, &item.ParentIndex, &item.Mode, &item.ContextSummary); err == nil {
+			item.CharCount = len([]rune(item.Content))
 			if item.HasImage {
 				item.ImageUrl = fmt.Sprintf("/api/knowledge-bases/%s/chunks/%s/image", kbID, item.ID)
 			}

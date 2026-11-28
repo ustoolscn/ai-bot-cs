@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -9,27 +10,66 @@ import (
 )
 
 type overviewPipeline struct {
-	Outcome      string          `json:"outcome"`
-	TicketNumber *string         `json:"ticketNumber,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	Sender       string          `json:"sender"`
-	SenderID     string          `json:"senderId"`
-	MentionNames json.RawMessage `json:"mentionNames"`
-	Timeline     json.RawMessage `json:"timeline"`
-	ID           string          `json:"id"`
-	Time         time.Time       `json:"time"`
-	Bot          string          `json:"bot"`
-	Conversation string          `json:"conversation"`
-	Content      string          `json:"content"`
-	EventType    string          `json:"eventType"`
-	EventMS      int64           `json:"eventMs"`
-	ContextMS    int64           `json:"contextMs"`
-	ContextLabel string          `json:"contextLabel"`
-	ContextState string          `json:"contextStatus"`
-	Retrieval    map[string]any  `json:"retrieval"`
-	Model        map[string]any  `json:"model"`
-	Delivery     map[string]any  `json:"delivery"`
-	TotalMS      int64           `json:"totalMs"`
+	Outcome           string          `json:"outcome"`
+	TicketNumber      *string         `json:"ticketNumber,omitempty"`
+	Error             string          `json:"error,omitempty"`
+	Sender            string          `json:"sender"`
+	SenderID          string          `json:"senderId"`
+	MentionNames      json.RawMessage `json:"mentionNames"`
+	Timeline          json.RawMessage `json:"timeline"`
+	ID                string          `json:"id"`
+	Time              time.Time       `json:"time"`
+	Bot               string          `json:"bot"`
+	BotID             string          `json:"botId"`
+	Conversation      string          `json:"conversation"`
+	ConversationID    string          `json:"conversationId"`
+	Content           string          `json:"content"`
+	EventType         string          `json:"eventType"`
+	EventMS           int64           `json:"eventMs"`
+	ContextMS         int64           `json:"contextMs"`
+	ContextLabel      string          `json:"contextLabel"`
+	ContextState      string          `json:"contextStatus"`
+	Retrieval         map[string]any  `json:"retrieval"`
+	Model             map[string]any  `json:"model"`
+	ModelProfileID    string          `json:"modelProfileId"`
+	KnowledgeBaseIDs  json.RawMessage `json:"knowledgeBaseIds"`
+	HitKnowledgeBases json.RawMessage `json:"hitKnowledgeBases"`
+	Delivery          map[string]any  `json:"delivery"`
+	TotalMS           int64           `json:"totalMs"`
+}
+
+const conversationKBArraySQL = `coalesce(
+	NULLIF(svc.settings->'knowledgeBaseIds', 'null'::jsonb),
+	NULLIF(gs.value->'knowledgeBaseIds', 'null'::jsonb),
+	(SELECT jsonb_agg(ck.knowledge_base_id::text) FROM conversation_knowledge_bases ck WHERE ck.conversation_id = c.id),
+	'[]'::jsonb
+)`
+
+const hitKnowledgeBasesSQL = `(SELECT coalesce(jsonb_agg(jsonb_build_object(
+	'id', agg.kb_id,
+	'name', agg.kb_name,
+	'hits', agg.hits,
+	'sources', agg.sources
+)), '[]'::jsonb)
+FROM (
+	SELECT
+		coalesce(nullif(hit->>'knowledgeBaseId', ''), kc.knowledge_base_id::text, '') AS kb_id,
+		coalesce(nullif(hit->>'knowledgeBaseName', ''), kb.name, '知识库') AS kb_name,
+		count(*)::int AS hits,
+		coalesce(jsonb_agg(DISTINCT coalesce(nullif(hit->>'sourceName', ''), kd.name, ke.question, '')) FILTER (WHERE coalesce(nullif(hit->>'sourceName', ''), kd.name, ke.question, '') <> ''), '[]'::jsonb) AS sources
+	FROM jsonb_array_elements(CASE WHEN jsonb_typeof(ar.retrieved_chunks)='array' THEN ar.retrieved_chunks ELSE '[]'::jsonb END) hit
+	LEFT JOIN knowledge_chunks kc ON kc.id::text = hit->>'id'
+	LEFT JOIN knowledge_bases kb ON kb.id::text = coalesce(nullif(hit->>'knowledgeBaseId', ''), kc.knowledge_base_id::text)
+	LEFT JOIN knowledge_documents kd ON kd.id::text = coalesce(nullif(hit->>'document_id', ''), kc.document_id::text)
+	LEFT JOIN knowledge_entries ke ON ke.id::text = coalesce(nullif(hit->>'entry_id', ''), kc.entry_id::text)
+	GROUP BY 1, 2
+	HAVING coalesce(nullif(hit->>'knowledgeBaseId', ''), kc.knowledge_base_id::text, '') <> ''
+) agg)`
+
+func (a *App) defaultChatProfileMeta(ctx context.Context) (string, string) {
+	var id, name string
+	_ = a.db.QueryRow(ctx, `SELECT id::text, coalesce(nullif(name,''), model, '') FROM model_profiles WHERE enabled AND kind='chat' ORDER BY is_default DESC, created_at ASC LIMIT 1`).Scan(&id, &name)
+	return id, name
 }
 
 func (a *App) overview(c *gin.Context) {
@@ -106,10 +146,41 @@ func (a *App) overview(c *gin.Context) {
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents").Scan(&totalDocuments)
 	_ = a.db.QueryRow(c, `SELECT (SELECT count(*) FROM inbox_tasks WHERE status='failed' AND dismissed_at IS NULL)+(SELECT count(*) FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE (t.status='failed' OR (t.status='expired' AND coalesce(t.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AND t.dismissed_at IS NULL AND m.event_type<>'PROCESSING_ACK')+(SELECT count(*) FROM knowledge_documents WHERE status='failed' AND dismissed_at IS NULL)`).Scan(&failedTasks)
 
+	defaultChatID, defaultChatName := a.defaultChatProfileMeta(c)
+
 	var active, stages json.RawMessage
 	err := a.db.QueryRow(c, `SELECT coalesce(jsonb_agg(to_jsonb(q)),'[]') FROM (
- SELECT t.id::text AS "taskId",m.id::text AS id,round(extract(epoch FROM now()-t.locked_at)*1000)::bigint AS "elapsedMs",b.id::text AS "botId",b.name AS bot,c.id::text AS "conversationId",coalesce(nullif(c.name,''),c.platform_id) AS conversation,m.sender_id AS "userId",coalesce(nullif(m.sender_name,''),m.sender_id) AS sender,m.content AS question,message_mention_names(m,m.content) AS "mentionNames",coalesce((SELECT label FROM message_stages WHERE message_id=m.id ORDER BY id DESC LIMIT 1),'接单检查') AS stage
- FROM inbox_tasks t JOIN messages m ON m.id=t.message_id JOIN conversations c ON c.id=m.conversation_id JOIN bots b ON b.id=m.bot_id WHERE t.status='processing' ORDER BY t.locked_at) q`).Scan(&active)
+ SELECT t.id::text AS "taskId",m.id::text AS id,round(extract(epoch FROM now()-coalesce(t.locked_at,m.created_at))*1000)::bigint AS "elapsedMs",b.id::text AS "botId",b.name AS bot,c.id::text AS "conversationId",coalesce(nullif(c.name,''),c.platform_id) AS conversation,c.type AS "conversationType",m.sender_id AS "userId",coalesce(nullif(m.sender_name,''),m.sender_id) AS sender,m.content AS question,m.event_at AS time,message_mention_names(m,m.content) AS "mentionNames",
+ CASE
+  WHEN t.status='completed' THEN coalesce(
+   (SELECT CASE WHEN ot.status='processing' THEN '投递第 '||ot.msg_seq||' 段' ELSE '等待投递 · 第 '||ot.msg_seq||' 段' END
+    FROM messages om JOIN outbox_tasks ot ON ot.message_id=om.id
+    WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.event_type<>'PROCESSING_ACK' AND om.status<>'merged'
+    AND coalesce(m.platform_message_id,'')<>'' AND om.reply_to_message_id=m.platform_message_id AND ot.status IN ('pending','processing')
+    ORDER BY ot.msg_seq ASC LIMIT 1),
+   '投递中')
+  ELSE coalesce((SELECT label FROM message_stages WHERE message_id=m.id ORDER BY id DESC LIMIT 1),'接单检查')
+ END AS stage,
+ message_timeline(m) AS timeline,
+ `+conversationKBArraySQL+` AS "knowledgeBaseIds",
+ `+hitKnowledgeBasesSQL+` AS "hitKnowledgeBases",
+ coalesce(mp.id::text, cfg.chat_profile_id::text, $1) AS "modelProfileId",
+ coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(cmp.name,''), nullif(cmp.model,''), $2) AS "modelName"
+ FROM inbox_tasks t JOIN messages m ON m.id=t.message_id JOIN conversations c ON c.id=m.conversation_id JOIN bots b ON b.id=m.bot_id
+ LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
+ LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id AND kind='chat' ORDER BY created_at DESC LIMIT 1) mc ON true
+ LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
+ LEFT JOIN conversation_support_config cfg ON cfg.id=c.id
+ LEFT JOIN model_profiles cmp ON cmp.id=cfg.chat_profile_id
+ LEFT JOIN bot_services svc ON svc.id=c.service_id
+ LEFT JOIN system_settings gs ON gs.key='agent_settings'
+ WHERE t.status='processing'
+    OR (t.status='completed' AND EXISTS (
+      SELECT 1 FROM messages om JOIN outbox_tasks ot ON ot.message_id=om.id
+      WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.event_type<>'PROCESSING_ACK' AND om.status<>'merged'
+      AND coalesce(m.platform_message_id,'')<>'' AND om.reply_to_message_id=m.platform_message_id AND ot.status IN ('pending','processing')
+    ))
+ ORDER BY coalesce(t.locked_at,m.created_at) ASC) q`, defaultChatID, defaultChatName).Scan(&active)
 	if err != nil {
 		fail(c, 500, "database_error", "读取处理中任务失败")
 		return
@@ -141,9 +212,11 @@ func (a *App) overview(c *gin.Context) {
 	if totalDocuments+entries > 0 {
 		ratio = float64(readyDocuments+indexed) / float64(totalDocuments+entries)
 	}
-	pipelines := a.overviewPipelines(c)
+	pipelines := a.overviewPipelines(c, defaultChatID)
 	alerts := a.overviewAlerts(c)
 	knowledgeQueues := a.overviewKnowledgeQueues(c)
+	topology := a.overviewTopology(c, defaultChatID)
+	hourlyTrend := a.overviewHourlyTrend(c)
 
 	ok(c, gin.H{
 		"activeTasks": active, "stageAverages": stages, "queuedTasks": queued, "processingTasks": processing, "knowledge": gin.H{"documentCount": totalDocuments, "entryCount": entries, "indexedCount": readyDocuments + indexed, "indexedRatio": ratio},
@@ -154,11 +227,11 @@ func (a *App) overview(c *gin.Context) {
 		"pendingTasks": inboxPending + outboxPending, "pendingInbox": inboxPending, "pendingOutbox": outboxPending,
 		"pendingDocuments": documentPending, "processingDocuments": documentProcessing, "failedTasks": failedTasks,
 		"readyDocuments": readyDocuments, "failedDocuments": failedDocuments, "totalDocuments": totalDocuments,
-		"pipelines": pipelines, "alerts": alerts, "knowledgeQueues": knowledgeQueues, "version": "0.2.0",
+		"pipelines": pipelines, "alerts": alerts, "knowledgeQueues": knowledgeQueues, "topology": topology, "hourlyTrend": hourlyTrend, "version": "0.2.0",
 	})
 }
 
-func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
+func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overviewPipeline {
 	rows, err := a.db.Query(c, `
 		SELECT CASE WHEN h.id IS NOT NULL THEN 'handoff'
  WHEN delivery.failed OR t.status='failed' THEN 'failed'
@@ -167,12 +240,15 @@ func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
  WHEN delivery.sent THEN 'replied'
  WHEN ar.status='failed' THEN 'failed'
  ELSE 'skipped' END,h.ticket_number::text,
- left(coalesce(nullif(delivery.error,''),nullif(t.last_error,''),nullif(ar.error,''),nullif(mc.error,''),'消息处理失败'),120),coalesce(nullif(m.sender_name,''),nullif(cm.display_name,''),cm.qq_username,''),m.sender_id,message_mention_names(m,m.content),message_timeline(m),m.id::text,m.event_at,b.name,c.name,left(m.content,160),m.event_type,
+ left(coalesce(nullif(delivery.error,''),nullif(t.last_error,''),nullif(ar.error,''),nullif(mc.error,''),'消息处理失败'),120),coalesce(nullif(m.sender_name,''),nullif(cm.display_name,''),cm.qq_username,''),m.sender_id,message_mention_names(m,m.content),message_timeline(m),m.id::text,m.event_at,b.name,b.id::text,coalesce(nullif(c.name,''),c.platform_id),c.id::text,left(m.content,160),m.event_type,
 		       GREATEST(EXTRACT(EPOCH FROM (t.created_at-m.created_at))*1000,0)::bigint,
 		       COALESCE(ar.context_latency_ms,0),COALESCE(ar.retrieval_latency_ms,0),
 		       CASE WHEN jsonb_typeof(ar.retrieved_chunks)='array' THEN jsonb_array_length(ar.retrieved_chunks) ELSE 0 END,
 		       COALESCE(t.status,'skipped'),COALESCE(ar.status,'pending'),
 		       COALESCE(mc.latency_ms,0),COALESCE(mp.name,mp.model,''),COALESCE(mc.error,''),
+		       COALESCE(mp.id::text, cfg.chat_profile_id::text, $1),
+		       `+conversationKBArraySQL+`,
+		       `+hitKnowledgeBasesSQL+`,
 		       COALESCE(ot.status,'pending'),
 		       COALESCE(GREATEST(EXTRACT(EPOCH FROM (ot.updated_at-ot.created_at))*1000,0),0)::bigint,
 		       COALESCE(GREATEST(EXTRACT(EPOCH FROM (COALESCE(ot.updated_at,ar.completed_at,t.updated_at)-m.created_at))*1000,0),0)::bigint
@@ -181,8 +257,11 @@ func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
  LEFT JOIN inbox_tasks t ON t.message_id=m.id
 		JOIN conversations c ON c.id=m.conversation_id
 		JOIN bots b ON b.id=m.bot_id
+		LEFT JOIN conversation_support_config cfg ON cfg.id=c.id
+		LEFT JOIN bot_services svc ON svc.id=c.service_id
+		LEFT JOIN system_settings gs ON gs.key='agent_settings'
 		LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
-		LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id ORDER BY created_at DESC LIMIT 1) mc ON true
+		LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id ORDER BY CASE WHEN kind='chat' THEN 0 ELSE 1 END, created_at DESC LIMIT 1) mc ON true
 		LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
 		LEFT JOIN LATERAL (SELECT * FROM messages WHERE conversation_id=m.conversation_id AND direction='outbound' AND event_type<>'PROCESSING_ACK' AND reply_to_message_id=m.platform_message_id ORDER BY created_at DESC LIMIT 1) om ON true
 		LEFT JOIN outbox_tasks ot ON ot.message_id=om.id
@@ -194,7 +273,7 @@ func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
  FROM messages x LEFT JOIN outbox_tasks task ON task.message_id=x.id WHERE x.conversation_id=m.conversation_id
  AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' AND x.status<>'merged' AND coalesce(task.status,'')<>'merged' AND coalesce(m.platform_message_id,'')<>'' AND x.reply_to_message_id=m.platform_message_id) delivery ON true
  WHERE t.id IS NOT NULL OR gr.message_id IS NOT NULL
- ORDER BY m.event_at DESC LIMIT 10`)
+ ORDER BY m.event_at DESC LIMIT 10`, defaultChatID)
 	if err != nil {
 		a.log.Warn("overview pipelines", "error", err)
 		return []overviewPipeline{}
@@ -205,7 +284,7 @@ func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
 		var p overviewPipeline
 		var contextMS, retrievalMS, hits, modelMS, deliveryMS int64
 		var taskStatus, runStatus, modelName, modelError, deliveryStatus string
-		if err := rows.Scan(&p.Outcome, &p.TicketNumber, &p.Error, &p.Sender, &p.SenderID, &p.MentionNames, &p.Timeline, &p.ID, &p.Time, &p.Bot, &p.Conversation, &p.Content, &p.EventType, &p.EventMS, &contextMS, &retrievalMS, &hits, &taskStatus, &runStatus, &modelMS, &modelName, &modelError, &deliveryStatus, &deliveryMS, &p.TotalMS); err != nil {
+		if err := rows.Scan(&p.Outcome, &p.TicketNumber, &p.Error, &p.Sender, &p.SenderID, &p.MentionNames, &p.Timeline, &p.ID, &p.Time, &p.Bot, &p.BotID, &p.Conversation, &p.ConversationID, &p.Content, &p.EventType, &p.EventMS, &contextMS, &retrievalMS, &hits, &taskStatus, &runStatus, &modelMS, &modelName, &modelError, &p.ModelProfileID, &p.KnowledgeBaseIDs, &p.HitKnowledgeBases, &deliveryStatus, &deliveryMS, &p.TotalMS); err != nil {
 			a.log.Warn("scan overview pipeline", "error", err)
 			continue
 		}
@@ -245,6 +324,90 @@ func (a *App) overviewPipelines(c *gin.Context) []overviewPipeline {
 		out = append(out, p)
 	}
 	return out
+}
+
+func (a *App) overviewTopology(ctx context.Context, defaultChatID string) map[string]any {
+	bots := []map[string]any{}
+	if rs, err := a.db.Query(ctx, `SELECT b.id::text, b.name, b.enabled, b.status, b.last_event_at AS "lastEventAt",
+		(SELECT count(*) FROM conversations c WHERE c.bot_id=b.id AND NOT c.bot_removed) AS "conversationCount",
+		(SELECT count(*) FROM messages m WHERE m.bot_id=b.id AND m.created_at>now()-interval '24 hours' AND m.event_type<>'PROCESSING_ACK') AS "messages24h",
+		(SELECT count(*) FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.bot_id=b.id AND t.status='processing') AS "activeCount"
+		FROM bots b ORDER BY b.created_at ASC, b.name ASC`); err == nil {
+		if items, e := rowsJSON(rs); e == nil {
+			bots = items
+		}
+	}
+
+	conversations := []map[string]any{}
+	if rs, err := a.db.Query(ctx, `WITH ranked AS (
+		SELECT c.id, c.bot_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
+			`+conversationKBArraySQL+` AS kb_ids,
+			coalesce(nullif(cfg.chat_profile_id::text, ''), $1) AS chat_profile_id,
+			coalesce(ms.cnt, 0) AS messages24h,
+			coalesce(ms.last_at, c.updated_at) AS last_active_at,
+			row_number() OVER (PARTITION BY c.bot_id ORDER BY ms.last_at DESC NULLS LAST, c.updated_at DESC) AS rn,
+			EXISTS(SELECT 1 FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=c.id AND t.status='processing') AS is_active
+		FROM conversations c
+		LEFT JOIN bot_services svc ON svc.id = c.service_id
+		LEFT JOIN conversation_support_config cfg ON cfg.id = c.id
+		LEFT JOIN system_settings gs ON gs.key = 'agent_settings'
+		LEFT JOIN LATERAL (
+			SELECT count(*) AS cnt, max(event_at) AS last_at
+			FROM messages WHERE conversation_id=c.id AND created_at>now()-interval '24 hours' AND event_type<>'PROCESSING_ACK'
+		) ms ON true
+		WHERE NOT c.bot_removed
+	)
+	SELECT id::text, bot_id::text AS "botId", name, type, enabled, trigger_mode AS "triggerMode",
+		kb_ids AS "knowledgeBaseIds", chat_profile_id AS "chatProfileId", messages24h, last_active_at AS "lastActiveAt"
+	FROM ranked
+	WHERE rn <= 5 OR is_active
+	ORDER BY is_active DESC, last_active_at DESC NULLS LAST LIMIT 24`, defaultChatID); err == nil {
+		if items, e := rowsJSON(rs); e == nil {
+			conversations = items
+		}
+	}
+
+	knowledgeBases := []map[string]any{}
+	if rs, err := a.db.Query(ctx, `SELECT k.id::text, k.name,
+		(SELECT count(*) FROM knowledge_documents d WHERE d.knowledge_base_id=k.id) AS "documentCount",
+		(SELECT count(*) FROM knowledge_entries e WHERE e.knowledge_base_id=k.id AND e.status='published') AS "entryCount",
+		(SELECT count(*) FROM knowledge_chunks c WHERE c.knowledge_base_id=k.id) AS "chunkCount",
+		CASE
+			WHEN EXISTS(SELECT 1 FROM knowledge_documents d WHERE d.knowledge_base_id=k.id AND d.status='failed') THEN 'failed'
+			WHEN EXISTS(SELECT 1 FROM knowledge_documents d WHERE d.knowledge_base_id=k.id AND d.status IN ('pending','processing')) THEN 'processing'
+			ELSE 'ready'
+		END AS status
+		FROM knowledge_bases k ORDER BY k.created_at ASC, k.name ASC`); err == nil {
+		if items, e := rowsJSON(rs); e == nil {
+			knowledgeBases = items
+		}
+	}
+
+	models := []map[string]any{}
+	if rs, err := a.db.Query(ctx, `SELECT id::text, coalesce(nullif(name,''), model) AS name, model, provider, is_default AS "isDefault"
+		FROM model_profiles WHERE enabled AND kind='chat' ORDER BY is_default DESC, created_at ASC, name ASC`); err == nil {
+		if items, e := rowsJSON(rs); e == nil {
+			models = items
+		}
+	}
+
+	var subjectCount, memoryCount, groupMemoryCount int64
+	_ = a.db.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM memory_subjects),
+		(SELECT count(*) FROM user_memories WHERE status='active'),
+		(SELECT count(*) FROM group_memories)`).Scan(&subjectCount, &memoryCount, &groupMemoryCount)
+
+	return map[string]any{
+		"bots":           bots,
+		"conversations":  conversations,
+		"knowledgeBases": knowledgeBases,
+		"models":         models,
+		"memory": map[string]any{
+			"subjectCount":     subjectCount,
+			"memoryCount":      memoryCount,
+			"groupMemoryCount": groupMemoryCount,
+		},
+	}
 }
 
 func deliveryOverviewStatus(status string) string {
@@ -317,4 +480,47 @@ func (a *App) overviewKnowledgeQueues(c *gin.Context) []map[string]any {
 		}
 	}
 	return out
+}
+
+func (a *App) overviewHourlyTrend(ctx context.Context) []map[string]any {
+	rows, err := a.db.Query(ctx, `
+		WITH hours AS (
+			SELECT generate_series(
+				date_trunc('hour', now() AT TIME ZONE 'Asia/Shanghai') - interval '11 hours',
+				date_trunc('hour', now() AT TIME ZONE 'Asia/Shanghai'),
+				interval '1 hour'
+			) AS h
+		)
+		SELECT
+			to_char(h.h, 'HH24:00') AS hour,
+			coalesce((
+				SELECT count(*) FROM messages m
+				WHERE m.created_at >= (h.h AT TIME ZONE 'Asia/Shanghai')
+					AND m.created_at < ((h.h + interval '1 hour') AT TIME ZONE 'Asia/Shanghai')
+					AND m.event_type <> 'PROCESSING_ACK'
+			), 0)::bigint AS messages,
+			coalesce((
+				SELECT count(*) FROM messages m
+				WHERE m.created_at >= (h.h AT TIME ZONE 'Asia/Shanghai')
+					AND m.created_at < ((h.h + interval '1 hour') AT TIME ZONE 'Asia/Shanghai')
+					AND m.event_type = 'AI_RESPONSE' AND m.status = 'sent'
+			), 0)::bigint AS replied,
+			coalesce((
+				SELECT round(avg(extract(epoch FROM (ar.completed_at - ar.started_at)) * 1000))
+				FROM agent_runs ar
+				WHERE ar.completed_at IS NOT NULL
+					AND ar.started_at >= (h.h AT TIME ZONE 'Asia/Shanghai')
+					AND ar.started_at < ((h.h + interval '1 hour') AT TIME ZONE 'Asia/Shanghai')
+			), 0)::bigint AS "avgLatencyMs"
+		FROM hours h
+		ORDER BY h.h ASC`)
+	if err != nil {
+		a.log.Warn("overview hourly trend", "error", err)
+		return []map[string]any{}
+	}
+	items, err := rowsJSON(rows)
+	if err != nil {
+		return []map[string]any{}
+	}
+	return items
 }

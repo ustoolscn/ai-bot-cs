@@ -81,6 +81,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	// A user handed off to a human is left to the human while the pause lasts.
 	paused, err := a.handoffTurn(ctx, j.BotID, j.ConversationID, senderID, senderName, j.MessageID, "", 0)
 	if err != nil {
+		finishCheck("", err)
 		return a.retryInbox(ctx, j, err)
 	}
 	if paused {
@@ -93,15 +94,18 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 
 	segments, err := a.replySegments(ctx, j.MessageID)
 	if err != nil {
+		finishCheck("", err)
 		return a.retryInbox(ctx, j, err)
 	}
 	if len(segments) == 0 {
+		finishCheck("无有效消息内容", nil)
 		return a.finishInbox(ctx, j.TaskID, "skipped", nil)
 	}
 	originalQuestion := segmentText(segments)
 	var recentStatus bool
 	if j.ConversationType == "group" {
 		if err = a.db.QueryRow(ctx, recentStatusSQL, j.ConversationID).Scan(&recentStatus); err != nil {
+			finishCheck("", err)
 			return a.retryInbox(ctx, j, err)
 		}
 		if recentStatus && len(segments) == 1 && explicitStatusQuestion(originalQuestion) {
@@ -118,6 +122,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		sub.MessageID, sub.Content = part.ID, part.Content
 		description, e := a.qqContext(ctx, sub)
 		if e != nil {
+			finishCheck("", e)
 			return a.retryInbox(ctx, j, e)
 		}
 		if description != "" {
@@ -131,6 +136,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	j.Content = strings.Join(descriptions, "\n")
 	j.HasImage = len(imageIDs) > 0
 	if j.ConversationType == "group" && j.TriggerMode == "mention_only" && !j.MentionsBot && j.EventType == "GROUP_MESSAGE_CREATE" {
+		finishCheck("未提及机器人，跳过", nil)
 		return a.finishInbox(ctx, j.TaskID, "skipped", nil)
 	}
 	finishCheck("会话可接待", nil)
@@ -248,6 +254,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		// If a binary decision model (such as typesafe) handled routing, optionally enrich emotion via aux chat.
 		if perception.TopicHint == "" && settings.Companion.RealTimeEmotion && settings.DecisionProfileID != "" {
 			if cl, _, e := a.auxJSONModel(ctx, settings, profileID, "reply_decision", len(imageParts) > 0); e == nil && cl.Provider == "typesafe" {
+				finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
 				rich := a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, nil, imageParts...)
 				rich.Reply = perception.Reply
 				rich.NeedsWebSearch = perception.NeedsWebSearch
@@ -256,6 +263,8 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 					rich.SocialOnly = true
 				}
 				perception = rich
+				skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
+				finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
 			}
 		}
 	}
@@ -280,18 +289,11 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	}
 	rt.snapshot, rt.snapshotStale, rt.snapshotOK = a.liveSnapshot(ctx, settings)
 
-	// Working memory & real-time emotion perception for private / mention-only chats.
-	finishContext := a.startStage(ctx, j.MessageID, "上下文构建")
+	// Stage A: Working memory & conversation summary loading.
 	contextStarted := time.Now()
+	finishContext := a.startStage(ctx, j.MessageID, "上下文构建")
 	scope := threadScope(j.ConversationType, senderID, settings)
 	turns, oldestKept, dropped := a.loadHistory(ctx, j.ConversationID, j.MessageID, eventAt, scope, settings, contextHistoryLimit(j.ContextLimit))
-	if !ranGroupDecision && settings.Companion.RealTimeEmotion {
-		perception = a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
-		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
-	}
-	if skipKB {
-		rt.knowledgeBases = nil
-	}
 	var summary string
 	if settings.SummaryEnabled {
 		_ = a.db.QueryRow(ctx, "SELECT summary FROM conversation_summaries WHERE conversation_id=$1 AND scope_key=$2", j.ConversationID, scope).Scan(&summary)
@@ -299,20 +301,38 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			a.enqueueJob(ctx, "summarize", map[string]any{"conversationId": j.ConversationID, "scope": scope, "until": oldestKept, "botId": j.BotID, "profileId": profileID}, "summarize:"+j.ConversationID+":"+scope)
 		}
 	}
+	finishContext(formatContextStageDetail(len(turns), strings.TrimSpace(summary) != ""), nil)
+
+	// Stage B: Real-time emotion & social intent perception (when not already evaluated in group judge).
+	if !ranGroupDecision && settings.Companion.Enabled && settings.Companion.RealTimeEmotion && (strings.TrimSpace(j.Content) != "" || len(imageParts) > 0) {
+		finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
+		perception = a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
+		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
+		finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
+	}
+	if skipKB {
+		rt.knowledgeBases = nil
+	}
+
+	// Stage C: Cross-bot subject identity, cognitive memories & group episodic recall.
 	var bundle subjectContextBundle
-	if settings.MemoryEnabled && senderID != "" {
-		memoryQuery := j.Content
-		if skipKB {
-			memoryQuery = ""
-		} // Recent and pinned memories suffice for social turns.
-		bundle = a.loadSubjectContext(ctx, settings, j.BotID, j.ConversationID, j.ConversationType, senderID, senderName, memoryQuery, perception.MemoryFocus, &rt.embeddings)
-		rt.subjectID = bundle.SubjectID
-	} else if j.ConversationType == "group" {
-		bundle.GroupMemories, bundle.GroupVibe = a.loadGroupMemories(ctx, j.ConversationID, 5)
+	if (settings.MemoryEnabled && senderID != "") || j.ConversationType == "group" {
+		finishMemory := a.startStage(ctx, j.MessageID, "记忆召回")
+		if settings.MemoryEnabled && senderID != "" {
+			memoryQuery := j.Content
+			if skipKB {
+				memoryQuery = ""
+			} // Recent and pinned memories suffice for social turns.
+			bundle = a.loadSubjectContext(ctx, settings, j.BotID, j.ConversationID, j.ConversationType, senderID, senderName, memoryQuery, perception.MemoryFocus, &rt.embeddings)
+			rt.subjectID = bundle.SubjectID
+		} else if j.ConversationType == "group" {
+			bundle.GroupMemories, bundle.GroupVibe = a.loadGroupMemories(ctx, j.ConversationID, 5)
+		}
+		finishMemory(formatMemoryStageDetail(bundle), nil)
 	}
 	memories := bundle.Memories
+	botMood := a.loadBotMood(ctx, botMoodScope(j.ConversationID, j.BotID))
 	contextLatency := time.Since(contextStarted).Milliseconds()
-	finishContext(fmt.Sprintf("历史 %d 条，记忆 %d 条，群情景 %d 条", len(turns), len(memories), len(bundle.GroupMemories)), nil)
 
 	// Build dynamic persona & affective director instructions.
 	allowSemanticSplit := settings.Companion.DynamicTypingDelay && settings.SplitLongReplies && settings.MaxReplyParts >= 2 && len(segments) == 1
@@ -333,7 +353,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			NegativeStreak:    bundle.Subject.MoodState.NegativeStreak,
 			LastMood:          bundle.Subject.MoodState.CurrentMood,
 		},
-		BotMood: a.loadBotMood(ctx, botMoodScope(j.ConversationID, j.BotID)),
+		BotMood: botMood,
 		Perception: agent.PerceptionContext{
 			ReplyMode:        perception.ReplyMode,
 			IsChimeIn:        perception.IsChimeIn,
@@ -379,7 +399,17 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		var hits []map[string]any
 		finish := a.startStage(ctx, j.MessageID, "知识库检索")
 		kbContext, hits, err = a.retrieve(ctx, rt.knowledgeBases, query, &rt.embeddings)
-		finish(fmt.Sprintf("查询 %d 个知识库，召回 %d 个片段", len(rt.knowledgeBases), len(hits)), err)
+		parentCount := 0
+		for _, h := range hits {
+			if pc, _ := h["parent_content"].(string); pc != "" {
+				parentCount++
+			}
+		}
+		kbDetail := fmt.Sprintf("查询 %d 个知识库，召回 %d 个片段", len(rt.knowledgeBases), len(hits))
+		if parentCount > 0 {
+			kbDetail = fmt.Sprintf("查询 %d 个知识库，召回 %d 个片段（父块回溯 %d）", len(rt.knowledgeBases), len(hits), parentCount)
+		}
+		finish(kbDetail, err)
 		if err != nil {
 			a.log.Warn("knowledge retrieval failed", "message", j.MessageID, "error", err)
 		}
@@ -1073,10 +1103,10 @@ func (a *App) retrieve(ctx context.Context, kbIDs []string, query string, embedd
 			lastErr = e
 			continue
 		}
-		rs, e := a.db.Query(ctx, `SELECT c.id::text,c.document_id::text,c.entry_id::text AS entry_id,c.content,(coalesce(jsonb_array_length(e.material_meta),0)>0 OR EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id)) AS "hasImage",1-(c.embedding <=> $1::vector) AS score
-			FROM knowledge_chunks c LEFT JOIN knowledge_entries e ON e.id=c.entry_id
+		rs, e := a.db.Query(ctx, `SELECT c.id::text,c.document_id::text,c.entry_id::text AS entry_id,c.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",coalesce(kd.name,e.question,'') AS "sourceName",c.content,COALESCE(c.metadata->>'parentContent','') AS parent_content,COALESCE(c.metadata->>'parentIndex','') AS parent_index,COALESCE(c.metadata->>'heading','') AS heading,(coalesce(jsonb_array_length(e.material_meta),0)>0 OR EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id)) AS "hasImage",1-(c.embedding <=> $1::vector) AS score
+			FROM knowledge_chunks c JOIN knowledge_bases kb ON kb.id=c.knowledge_base_id LEFT JOIN knowledge_documents kd ON kd.id=c.document_id LEFT JOIN knowledge_entries e ON e.id=c.entry_id
 			WHERE c.knowledge_base_id=$2 AND EXISTS(SELECT FROM knowledge_bases WHERE id=$2 AND embedding_profile_id=$3) AND (c.entry_id IS NULL OR e.status='published')
-			ORDER BY c.embedding <=> $1::vector LIMIT 8`, vectorLiteral(v), kbID, *pid)
+			ORDER BY c.embedding <=> $1::vector LIMIT 12`, vectorLiteral(v), kbID, *pid)
 		if e != nil {
 			lastErr = e
 			continue
@@ -1085,12 +1115,33 @@ func (a *App) retrieve(ctx context.Context, kbIDs []string, query string, embedd
 		all = append(all, d...)
 	}
 	sort.SliceStable(all, func(i, j int) bool { return hitScore(all[i]) > hitScore(all[j]) })
-	if len(all) > 5 {
-		all = all[:5]
+	// 父子分段命中同一父块时去重合并，保留最高相似度子块并用完整父块内容注入给模型
+	seenParents := map[string]bool{}
+	deduped := make([]map[string]any, 0, len(all))
+	for _, h := range all {
+		docID, _ := h["document_id"].(string)
+		pContent, _ := h["parent_content"].(string)
+		pIndex, _ := h["parent_index"].(string)
+		if docID != "" && pContent != "" {
+			pKey := docID + ":" + pIndex
+			if seenParents[pKey] {
+				continue
+			}
+			seenParents[pKey] = true
+		}
+		deduped = append(deduped, h)
+		if len(deduped) >= 5 {
+			break
+		}
 	}
+	all = deduped
 	var b strings.Builder
 	for i, h := range all {
-		fmt.Fprintf(&b, "[%d] %v\n", i+1, h["content"])
+		ctxText := h["content"]
+		if pContent, _ := h["parent_content"].(string); pContent != "" {
+			ctxText = pContent
+		}
+		fmt.Fprintf(&b, "[%d] %v\n", i+1, ctxText)
 		if h["hasImage"] == true && h["entry_id"] != nil {
 			fmt.Fprintf(&b, "这条问答附有一组有序演示素材。采用这条答案时，在答复末尾加一次 [[kb-image:%s]]，系统会按顺序发送整组。\n", h["id"])
 		} else if h["hasImage"] == true {
@@ -1129,4 +1180,37 @@ func (a *App) enabledSkills(ctx context.Context, ids []string) []agent.SkillProm
 		}
 	}
 	return out
+}
+
+func formatContextStageDetail(turns int, hasSummary bool) string {
+	if hasSummary {
+		return fmt.Sprintf("历史 %d 条，含会话摘要", turns)
+	}
+	return fmt.Sprintf("历史 %d 条", turns)
+}
+
+func formatEmotionStageDetail(p TurnPerception, skipKB bool) string {
+	parts := []string{firstNonEmpty(p.UserMood, "平静"), firstNonEmpty(p.ReplyMode, "help")}
+	if skipKB {
+		parts = append(parts, "纯寒暄跳过检索")
+	}
+	if p.TopicHint != "" {
+		parts = append(parts, p.TopicHint)
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatMemoryStageDetail(b subjectContextBundle) string {
+	detail := fmt.Sprintf("人物记忆 %d 条，群情景 %d 条", len(b.Memories), len(b.GroupMemories))
+	switch b.Subject.RelationshipStage {
+	case "stranger":
+		detail += " · 初识"
+	case "acquaintance":
+		detail += " · 相识"
+	case "familiar":
+		detail += " · 熟络"
+	case "close_friend":
+		detail += " · 挚友"
+	}
+	return detail
 }

@@ -451,9 +451,13 @@ body {
   backdrop-filter: blur(22px);
 }
 
-.el-dialog,
-.el-drawer {
+.el-dialog {
   position: relative;
+}
+
+.el-drawer.rtl {
+  border-right: 0;
+  border-left: 1px solid rgba(56, 189, 248, 0.24);
 }
 
 .el-dialog::before,
@@ -578,20 +582,71 @@ body {
 }
 
 .el-segmented {
+  --el-segmented-padding: 4px;
   --el-segmented-item-selected-bg-color: rgba(56, 189, 248, 0.2);
-  --el-segmented-item-selected-color: #eef2ff;
-  --el-segmented-bg-color: rgba(9, 15, 29, 0.78);
-  border: 1px solid var(--line);
+  --el-segmented-item-selected-color: #f0f9ff;
+  --el-segmented-item-hover-bg-color: rgba(148, 163, 184, 0.12);
+  --el-segmented-item-hover-color: #f1f5f9;
+  --el-segmented-bg-color: rgba(9, 15, 29, 0.84);
+  --el-border-radius-base: 10px;
+  padding: var(--el-segmented-padding);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.el-segmented__group {
+  gap: 6px;
+}
+
+.el-segmented__item {
+  min-height: 32px;
+  padding: 0 16px;
+  border-radius: 7px;
+  color: var(--text-2);
+  transition: color 0.16s ease, background-color 0.16s ease;
 }
 
 .el-segmented__item-selected {
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.38), 0 4px 12px rgba(0, 0, 0, 0.35);
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.42), 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.el-segmented.el-segmented--small {
+  --el-segmented-padding: 3px;
+  --el-border-radius-base: 9px;
+}
+
+.el-segmented--small .el-segmented__group {
+  gap: 5px;
+}
+
+.el-segmented--small .el-segmented__item {
+  min-height: 28px;
+  padding: 0 13px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.el-segmented--small .el-segmented__item-selected {
+  border-radius: 6px;
+}
+
+.inbox-filter .el-segmented__group {
+  gap: 4px;
+}
+
+.inbox-filter .el-segmented__item {
+  padding: 0 10px;
 }
 
 .el-radio-button__inner {
+  padding: 9px 16px;
   background: rgba(9, 15, 29, 0.78);
   border-color: var(--line-strong);
   color: var(--text-2);
+}
+
+.el-radio-button--small .el-radio-button__inner {
+  padding: 6px 13px;
 }
 
 .el-radio-button__original-radio:checked + .el-radio-button__inner {
@@ -602,6 +657,7 @@ body {
 }
 
 .el-tabs__item {
+  padding: 0 18px;
   color: var(--muted);
 }
 

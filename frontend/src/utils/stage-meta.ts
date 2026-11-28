@@ -1,20 +1,22 @@
-import { ChatDotRound, ChatLineRound, Checked, Clock, Connection, Cpu, EditPen, Finished, Picture, Promotion, Scissor, Search, SetUp } from '@element-plus/icons-vue'
+import { ChatDotRound, ChatLineRound, Checked, Clock, CollectionTag, Connection, Cpu, EditPen, Finished, MagicStick, Picture, Promotion, Scissor, Search, SetUp } from '@element-plus/icons-vue'
 import type { TimingStage } from '@/types'
 
 // 环节在流程里的先后位置。模型轮次、工具调用和未列出的环节同属“生成”段，段内按实际开始时间排。
 const ORDER: Array<[(label: string) => boolean, number, unknown]> = [
   [l => l === '接收', 0, ChatDotRound],
   [l => l.startsWith('等待处理'), 1, Clock],
+  [l => l.includes('群规则'), 1.5, Checked],
   [l => l.startsWith('接单'), 2, Checked],
-  [l => l.includes('群规则'), 2.5, Checked],
+  [l => l.includes('图片'), 2.5, Picture],
   [l => l.includes('判断'), 3, ChatLineRound],
-  [l => l.includes('上下文') || l.includes('记忆'), 4, Connection],
-  [l => l.includes('图片'), 4.5, Picture],
+  [l => l.includes('上下文'), 4, Connection],
+  [l => l.includes('情绪') || l.includes('意图'), 4.3, MagicStick],
+  [l => l.includes('记忆'), 4.6, CollectionTag],
   [l => l.includes('改写'), 5, EditPen],
   [l => l.includes('检索'), 6, Search],
   [l => l.includes('模型'), 7, Cpu],
   [l => l.startsWith('工具'), 7, SetUp],
-  [l => l.includes('截图'), 7, Picture],
+  [l => l.includes('截图') || l.includes('状态图'), 7, Picture],
   [l => l.includes('整理') || l.includes('分段'), 8, Scissor],
   [l => l.startsWith('等待投递'), 9, Clock],
   [l => l.includes('投递'), 10, Promotion],

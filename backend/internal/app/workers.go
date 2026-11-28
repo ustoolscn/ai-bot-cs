@@ -266,6 +266,7 @@ func (a *App) retryInbox(ctx context.Context, j inboxJob, cause error) error {
 
 type documentJob struct {
 	ID, KBID, StorageKey, ProfileID, Name string
+	ChunkSettings                         []byte
 	Attempts                              int
 }
 
@@ -276,7 +277,7 @@ func (a *App) claimDocument(ctx context.Context) (documentJob, error) {
 	}
 	defer tx.Rollback(ctx)
 	var j documentJob
-	err = tx.QueryRow(ctx, `SELECT d.id::text,d.knowledge_base_id::text,d.storage_key,k.embedding_profile_id::text,d.attempts,d.name FROM knowledge_documents d JOIN knowledge_bases k ON k.id=d.knowledge_base_id WHERE d.status='pending' AND d.next_attempt_at<=now() ORDER BY d.created_at FOR UPDATE OF d SKIP LOCKED FOR SHARE OF k SKIP LOCKED LIMIT 1`).Scan(&j.ID, &j.KBID, &j.StorageKey, &j.ProfileID, &j.Attempts, &j.Name)
+	err = tx.QueryRow(ctx, `SELECT d.id::text,d.knowledge_base_id::text,d.storage_key,k.embedding_profile_id::text,d.attempts,d.name,k.chunk_settings FROM knowledge_documents d JOIN knowledge_bases k ON k.id=d.knowledge_base_id WHERE d.status='pending' AND d.next_attempt_at<=now() ORDER BY d.created_at FOR UPDATE OF d SKIP LOCKED FOR SHARE OF k SKIP LOCKED LIMIT 1`).Scan(&j.ID, &j.KBID, &j.StorageKey, &j.ProfileID, &j.Attempts, &j.Name, &j.ChunkSettings)
 	if err != nil {
 		return j, err
 	}
@@ -302,6 +303,7 @@ func (a *App) processDocument(ctx context.Context) error {
 	if kind != "embedding" {
 		return a.retryDocumentJob(ctx, j, fmt.Errorf("模型配置错误：知识库绑定的配置类型为 %s，不是 embedding", kind))
 	}
+	cfg := knowledge.ParseChunkConfig(j.ChunkSettings)
 	var sections []knowledge.Section
 	if client.Provider == "google" {
 		resolve := func(name string) ([]byte, error) {
@@ -315,12 +317,38 @@ func (a *App) processDocument(ctx context.Context) error {
 			}
 			return a.files.Read(ctx, keys[0])
 		}
-		sections, err = knowledge.Multimodal(ctx, j.StorageKey, data, resolve)
+		sections, err = knowledge.MultimodalWithConfig(ctx, j.Name, data, resolve, cfg)
+		if err == nil && cfg.ContextualEnrich {
+			if _, enrichErr := a.enrichSectionsWithAI(ctx, j.Name, "", cfg, sections); enrichErr != nil {
+				a.log.Warn("multimodal context enrich skipped", "doc", j.Name, "error", enrichErr)
+			}
+		}
 	} else {
 		var body string
-		body, err = knowledge.Extract(ctx, j.StorageKey, data)
-		for _, ch := range knowledge.Chunk(body, 1000, 150) {
-			sections = append(sections, knowledge.Section{Text: ch})
+		body, err = knowledge.Extract(ctx, j.Name, data)
+		if err == nil {
+			var pieces []knowledge.ChunkPiece
+			var semanticErr error
+			pieces, _, semanticErr = a.splitTextWithConfig(ctx, j.ProfileID, j.Name, body, cfg, true)
+			if semanticErr != nil {
+				a.log.Warn("semantic chunking fallback to structural", "doc", j.Name, "error", semanticErr)
+				pieces = knowledge.SplitDocument(j.Name, body, cfg)
+			}
+			if cfg.ContextualEnrich {
+				if _, enrichErr := a.enrichPiecesWithAI(ctx, j.Name, body, cfg, pieces, 0); enrichErr != nil {
+					a.log.Warn("document context enrich skipped", "doc", j.Name, "error", enrichErr)
+				}
+			}
+			for _, piece := range pieces {
+				sections = append(sections, knowledge.Section{
+					Text:           piece.Text,
+					Heading:        piece.Heading,
+					ParentContent:  piece.ParentContent,
+					ParentIndex:    piece.ParentIndex,
+					Mode:           piece.Mode,
+					ContextSummary: piece.ContextSummary,
+				})
+			}
 		}
 	}
 	if err != nil {
@@ -391,10 +419,23 @@ func (a *App) processDocument(ctx context.Context) error {
 	_, err = tx.Exec(ctx, "DELETE FROM knowledge_chunks WHERE document_id=$1", j.ID)
 	for i, ch := range chunks {
 		if err == nil {
+			sec := sections[i]
+			meta := map[string]any{
+				"heading":   sec.Heading,
+				"mode":      sec.Mode,
+				"charCount": len([]rune(ch)),
+			}
+			if sec.ContextSummary != "" {
+				meta["contextSummary"] = sec.ContextSummary
+			}
+			if sec.ParentContent != "" {
+				meta["parentContent"] = sec.ParentContent
+				meta["parentIndex"] = sec.ParentIndex
+			}
 			var id string
-			err = tx.QueryRow(ctx, "INSERT INTO knowledge_chunks(knowledge_base_id,document_id,chunk_index,content,embedding) VALUES($1,$2,$3,$4,$5::vector) RETURNING id::text", j.KBID, j.ID, i, ch, vectorLiteral(vectors[i])).Scan(&id)
-			if err == nil && len(sections[i].Image) > 0 {
-				_, err = tx.Exec(ctx, "INSERT INTO knowledge_chunk_images(chunk_id,mime_type,data) VALUES($1,$2,$3)", id, sections[i].MIME, sections[i].Image)
+			err = tx.QueryRow(ctx, "INSERT INTO knowledge_chunks(knowledge_base_id,document_id,chunk_index,content,embedding,metadata) VALUES($1,$2,$3,$4,$5::vector,$6::jsonb) RETURNING id::text", j.KBID, j.ID, i, ch, vectorLiteral(vectors[i]), jsonString(meta)).Scan(&id)
+			if err == nil && len(sec.Image) > 0 {
+				_, err = tx.Exec(ctx, "INSERT INTO knowledge_chunk_images(chunk_id,mime_type,data) VALUES($1,$2,$3)", id, sec.MIME, sec.Image)
 			}
 		}
 	}

@@ -28,11 +28,35 @@
         </div>
 
         <div class="ins-section">
-          <div class="ins-subhead"><strong>文档切片预览</strong><span class="muted">{{ chunks.length }} 段</span></div>
+          <div class="ins-subhead">
+            <strong>文档切片预览 ({{ chunks.length }} 段)</strong>
+            <button type="button" class="link-btn" @click="emit('createChunk', activeDoc.id)">+ 新增切片</button>
+          </div>
           <div v-loading="loadingChunks" class="chunk-list">
             <article v-for="ch in chunks" :key="ch.id" class="chunk-card">
-              <div class="chunk-meta"><strong>#{{ ch.chunkIndex + 1 }}</strong><span v-if="ch.hasImage" class="chip">含图</span></div>
+              <div class="chunk-meta">
+                <div class="chunk-tags">
+                  <strong>#{{ ch.chunkIndex + 1 }}</strong>
+                  <span v-if="ch.mode === 'semantic'" class="chip chip-blue">AI语义</span>
+                  <span v-if="ch.contextSummary" class="chip chip-ai">AI增强</span>
+                  <span v-if="ch.heading" class="chip chip-purple">{{ ch.heading }}</span>
+                  <span v-if="ch.mode === 'parent_child'" class="chip chip-cyan">父子</span>
+                  <span v-if="ch.hasImage" class="chip">含图</span>
+                  <span class="muted">{{ ch.charCount ?? ch.content.length }} 字</span>
+                </div>
+                <div class="chunk-ops">
+                  <button type="button" class="link-btn" @click="emit('editChunk', activeDoc.id, ch)">编辑</button>
+                  <button type="button" class="link-btn danger-link" @click="emit('deleteChunk', activeDoc.id, ch)">删除</button>
+                </div>
+              </div>
+              <div v-if="ch.contextSummary" class="chunk-ctx-tip">AI 上下文：{{ ch.contextSummary }}</div>
               <p>{{ ch.content }}</p>
+              <div v-if="ch.parentContent && ch.parentContent !== ch.content" class="chunk-parent">
+                <button type="button" class="link-btn" @click="toggleParent(ch.id)">
+                  {{ expandedParents.has(ch.id) ? '▾ 收起父块背景' : '▸ 查看完整父块背景' }}
+                </button>
+                <p v-if="expandedParents.has(ch.id)" class="chunk-parent-text">{{ ch.parentContent }}</p>
+              </div>
               <a v-if="ch.hasImage && ch.imageUrl" :href="ch.imageUrl" target="_blank" rel="noopener" class="chunk-img"><img :src="ch.imageUrl" alt="分块截图" loading="lazy"></a>
             </article>
             <p v-if="!loadingChunks && !chunks.length" class="muted empty-hint">该文档尚未切分出索引片段。</p>
@@ -107,7 +131,15 @@
           <div class="ins-subhead"><strong>检索探针命中</strong><span class="muted">前 {{ searchHits.length }} 条</span></div>
           <div class="hit-list">
             <button v-for="(hit, idx) in searchHits" :key="hit.id || idx" type="button" class="hit-card" @click="locateHit(hit)">
-              <div class="hit-head"><strong>相似度 {{ (hit.score * 100).toFixed(1) }}%</strong><span v-if="hit.hasImage" class="chip">截图</span></div>
+              <div class="hit-head">
+                <strong>相似度 {{ (hit.score * 100).toFixed(1) }}%</strong>
+                <div class="chunk-tags">
+                  <span v-if="hit.contextSummary" class="chip chip-ai">AI增强</span>
+                  <span v-if="hit.heading" class="chip chip-purple">{{ hit.heading }}</span>
+                  <span v-if="hit.parentContent && hit.parentContent !== hit.content" class="chip chip-cyan">父块回溯</span>
+                  <span v-if="hit.hasImage" class="chip">截图</span>
+                </div>
+              </div>
               <p>{{ hit.content }}</p>
             </button>
           </div>
@@ -166,6 +198,7 @@ const props = defineProps<{
   selection: KnowledgeInspectorSelection
   searchHits: KnowledgeSearchHit[]
   unreadFeedbackCount: number
+  chunkVersion?: number
 }>()
 
 const emit = defineEmits<{
@@ -176,6 +209,9 @@ const emit = defineEmits<{
   retryDoc: [docId: string]
   deleteDocIndex: [docId: string, name: string, chunks: number]
   deleteDoc: [docId: string, name: string]
+  createChunk: [docId: string]
+  editChunk: [docId: string, chunk: KnowledgeDocumentChunk]
+  deleteChunk: [docId: string, chunk: KnowledgeDocumentChunk]
   editEntry: [entryId: string]
   deleteEntry: [entryId: string]
   quickApprove: [candidateId: string]
@@ -219,9 +255,17 @@ const selectionKey = computed(() => {
 
 const chunks = ref<KnowledgeDocumentChunk[]>([])
 const loadingChunks = ref(false)
+const expandedParents = ref<Set<string>>(new Set())
+function toggleParent(id: string) {
+  const next = new Set(expandedParents.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedParents.value = next
+}
 watch(
-  () => [props.kbId, props.selection?.type === 'document' ? props.selection.id : ''] as const,
+  () => [props.kbId, props.selection?.type === 'document' ? props.selection.id : '', props.chunkVersion ?? 0] as const,
   async ([kbId, docId]) => {
+    expandedParents.value = new Set()
     if (!kbId || !docId) { chunks.value = []; return }
     loadingChunks.value = true
     try { chunks.value = await api.knowledge.documentChunks(kbId, docId) }
@@ -276,11 +320,20 @@ function fileSize(bytes: number) { return bytes >= 1048576 ? `${(bytes / 1048576
 .ins-subhead strong { font-size: 12px; color: var(--text-2); }
 .chunk-list { display: flex; flex-direction: column; gap: 8px; }
 .chunk-card { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
-.chunk-meta { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-size: 11px; color: var(--muted); }
+.chunk-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; font-size: 11px; color: var(--muted); }
+.chunk-tags, .chunk-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.danger-link { color: var(--danger); }
 .chunk-card p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chunk-parent { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.chunk-parent-text { margin-top: 4px !important; padding: 6px 8px; border-radius: 6px; background: rgba(16, 185, 129, 0.08); color: #a7f3d0 !important; font-size: 11.5px !important; }
 .chunk-img { display: block; margin-top: 6px; }
 .chunk-img img { display: block; max-width: 100%; max-height: 140px; border-radius: var(--radius-xs); border: 1px solid var(--line); }
 .chip { padding: 1px 6px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); font-size: 11px; }
+.chip-purple { background: rgba(167, 139, 250, 0.16); color: #ddd6fe; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-cyan { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; }
+.chip-blue { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.chip-ai { background: rgba(139, 92, 246, 0.24); color: #e9d5ff; }
+.chunk-ctx-tip { margin: 4px 0 6px; padding: 5px 8px; border-radius: 6px; background: rgba(139, 92, 246, 0.12); color: #e9d5ff; font-size: 11.5px; line-height: 1.45; }
 
 .hit-list, .cluster-list { display: flex; flex-direction: column; gap: 6px; }
 .hit-card, .cluster-row { width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer; transition: border-color var(--dur-fast) var(--ease); }

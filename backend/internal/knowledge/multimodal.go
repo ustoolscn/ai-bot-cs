@@ -22,8 +22,13 @@ import (
 )
 
 type Section struct {
-	Text, MIME string
-	Image      []byte
+	Text, MIME     string
+	Image          []byte
+	Heading        string
+	ParentContent  string
+	ParentIndex    int
+	Mode           string
+	ContextSummary string
 }
 type paragraph struct {
 	text   string
@@ -61,6 +66,9 @@ type sections struct {
 	items         []Section
 	bytes, images int
 	textBytes     int
+	docName       string
+	cfg           ChunkConfig
+	smart         bool
 }
 
 func (s *sections) add(paras []paragraph, load func(string) ([]byte, error)) error {
@@ -85,10 +93,26 @@ func (s *sections) add(paras []paragraph, load func(string) ([]byte, error)) err
 	}
 	var plain strings.Builder
 	flush := func() {
-		for _, c := range Chunk(strings.TrimSpace(plain.String()), 1000, 150) {
+		body := strings.TrimSpace(plain.String())
+		plain.Reset()
+		if body == "" {
+			return
+		}
+		if s.smart {
+			for _, piece := range SplitDocument(s.docName, body, s.cfg) {
+				s.items = append(s.items, Section{
+					Text:          piece.Text,
+					Heading:       piece.Heading,
+					ParentContent: piece.ParentContent,
+					ParentIndex:   piece.ParentIndex,
+					Mode:          piece.Mode,
+				})
+			}
+			return
+		}
+		for _, c := range Chunk(body, 1000, 150) {
 			s.items = append(s.items, Section{Text: c})
 		}
-		plain.Reset()
 	}
 	for _, p := range paras {
 		if len(p.images) == 0 {
@@ -97,12 +121,19 @@ func (s *sections) add(paras []paragraph, load func(string) ([]byte, error)) err
 			continue
 		}
 		flush()
-		chunks := Chunk(strings.TrimSpace(p.text), 1000, 150)
+		var chunks []string
+		if s.smart {
+			for _, piece := range SplitDocument(s.docName, strings.TrimSpace(p.text), s.cfg) {
+				chunks = append(chunks, piece.Text)
+			}
+		} else {
+			chunks = Chunk(strings.TrimSpace(p.text), 1000, 150)
+		}
 		var caption string
 		if len(chunks) > 0 {
 			caption = chunks[len(chunks)-1]
 			for _, c := range chunks[:len(chunks)-1] {
-				s.items = append(s.items, Section{Text: c})
+				s.items = append(s.items, Section{Text: c, Mode: s.cfg.Mode})
 			}
 		}
 		for _, ref := range p.images {
@@ -123,6 +154,7 @@ func (s *sections) add(paras []paragraph, load func(string) ([]byte, error)) err
 				return errors.New("提取的截图超过 32 MiB，请拆分文件")
 			}
 			pic.Text = caption
+			pic.Mode = s.cfg.Mode
 			s.items = append(s.items, pic)
 		}
 	}
@@ -130,13 +162,86 @@ func (s *sections) add(paras []paragraph, load func(string) ([]byte, error)) err
 	return nil
 }
 
+// Multimodal 保持既有默认行为（兼容已有单测与图片说明逻辑）。
 func Multimodal(ctx context.Context, name string, data []byte, resolve func(string) ([]byte, error)) ([]Section, error) {
-	var s sections
+	return multimodal(ctx, name, data, resolve, ChunkConfig{}, false)
+}
+
+// MultimodalWithConfig 使用知识库配置的智能切片策略提取文档与配图。
+func MultimodalWithConfig(ctx context.Context, name string, data []byte, resolve func(string) ([]byte, error), cfg ChunkConfig) ([]Section, error) {
+	return multimodal(ctx, name, data, resolve, NormalizeChunkConfig(cfg), true)
+}
+
+func multimodal(ctx context.Context, name string, data []byte, resolve func(string) ([]byte, error), cfg ChunkConfig, smart bool) ([]Section, error) {
+	s := sections{docName: name, cfg: cfg, smart: smart}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".docx":
-		return wordSections(data)
+		items, err := wordSections(data)
+		if err != nil || !smart {
+			return items, err
+		}
+		// 对 Word 纯文本切片进一步按策略精分，带图段落原样保留
+		var out []Section
+		var textBuf []string
+		flushBuf := func() {
+			if len(textBuf) == 0 {
+				return
+			}
+			for _, piece := range SplitDocument(name, strings.Join(textBuf, "\n\n"), cfg) {
+				out = append(out, Section{
+					Text:          piece.Text,
+					Heading:       piece.Heading,
+					ParentContent: piece.ParentContent,
+					ParentIndex:   piece.ParentIndex,
+					Mode:          piece.Mode,
+				})
+			}
+			textBuf = textBuf[:0]
+		}
+		for _, it := range items {
+			if len(it.Image) > 0 {
+				flushBuf()
+				it.Mode = cfg.Mode
+				out = append(out, it)
+			} else if strings.TrimSpace(it.Text) != "" {
+				textBuf = append(textBuf, it.Text)
+			}
+		}
+		flushBuf()
+		return out, nil
 	case ".pdf":
-		return readPDF(ctx, data, true)
+		items, err := readPDF(ctx, data, true)
+		if err != nil || !smart {
+			return items, err
+		}
+		var out []Section
+		var textBuf []string
+		flushBuf := func() {
+			if len(textBuf) == 0 {
+				return
+			}
+			for _, piece := range SplitDocument(name, strings.Join(textBuf, "\n\n"), cfg) {
+				out = append(out, Section{
+					Text:          piece.Text,
+					Heading:       piece.Heading,
+					ParentContent: piece.ParentContent,
+					ParentIndex:   piece.ParentIndex,
+					Mode:          piece.Mode,
+				})
+			}
+			textBuf = textBuf[:0]
+		}
+		for _, it := range items {
+			if len(it.Image) > 0 {
+				flushBuf()
+				it.Mode = cfg.Mode
+				out = append(out, it)
+			} else if strings.TrimSpace(it.Text) != "" {
+				textBuf = append(textBuf, it.Text)
+			}
+		}
+		flushBuf()
+		return out, nil
 	case ".md":
 		if markdownImage.Match(data) {
 			var paragraphs []paragraph
@@ -178,8 +283,20 @@ func Multimodal(ctx context.Context, name string, data []byte, resolve func(stri
 		}
 		fallthrough
 	case ".txt":
-		for _, c := range Chunk(string(data), 1000, 150) {
-			s.items = append(s.items, Section{Text: c})
+		if smart {
+			for _, piece := range SplitDocument(name, string(data), cfg) {
+				s.items = append(s.items, Section{
+					Text:          piece.Text,
+					Heading:       piece.Heading,
+					ParentContent: piece.ParentContent,
+					ParentIndex:   piece.ParentIndex,
+					Mode:          piece.Mode,
+				})
+			}
+		} else {
+			for _, c := range Chunk(string(data), 1000, 150) {
+				s.items = append(s.items, Section{Text: c})
+			}
 		}
 	default:
 		pic, e := picture(data)

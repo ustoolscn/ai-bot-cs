@@ -22,5 +22,13 @@ export function createEmptyOverview(): SystemOverview {
     stageAverages: [],
     knowledge: { entries: null, progress: 0, total: 0, completed: 0, indexing: 0, failed: 0, pending: 0, queues: [] },
     queues: { inbox: 0, outbox: 0, knowledge: 0, failed: 0 },
+    topology: {
+      bots: [],
+      conversations: [],
+      knowledgeBases: [],
+      models: [],
+      memory: { subjectCount: 0, memoryCount: 0, groupMemoryCount: 0 },
+    },
+    hourlyTrend: [],
   }
 }

@@ -2,7 +2,7 @@ import client, { ApiError, mockFallbackEnabled, request } from './client'
 import { connection } from '@/utils/connection'
 import { modelProviderPresets } from '@/utils/model-providers'
 import { mockBots, mockConversations, mockHumanOperators, mockKnowledgeBases, mockMessages, mockModels, mockOverview, mockProxies, mockCosts, mockChat } from '@/mock/data'
-import type { ActiveTask, AlertItem, Bot, Conversation, KnowledgeBase, KnowledgeDocument, KnowledgeDocumentChunk, KnowledgeMapData, KnowledgeSearchHit, MessageAttachment, MessageTimeline, MessageRecord, HandoffStatus, HumanOperator, ModelKind, ModelProfile, ModelProviderId, ModelProviderPreset, ModelProxy, ModelProxyInput, WebSearchMode, ModelTestInput, ProxyTestResult, ModelTestResult, CostRange, CostSummary, Status, SystemOverview, SystemSettings, PipelineOutcome, ChatItem, ChatPage, ChatPreview } from '@/types'
+import type { ActiveTask, AlertItem, Bot, ChunkPreviewResponse, Conversation, KnowledgeBase, KnowledgeChunkSettings, KnowledgeDocument, KnowledgeDocumentChunk, KnowledgeMapData, KnowledgeSearchHit, MessageAttachment, MessageTimeline, MessageRecord, HandoffStatus, HumanOperator, ModelKind, ModelProfile, ModelProviderId, ModelProviderPreset, ModelProxy, ModelProxyInput, WebSearchMode, ModelTestInput, ProxyTestResult, ModelTestResult, CostRange, CostSummary, Status, SystemOverview, SystemSettings, PipelineOutcome, ChatItem, ChatPage, ChatPreview } from '@/types'
 import { createEmptyOverview } from '@/utils/overview'
 import { rememberMentionNames } from '@/utils/mentions'
 
@@ -13,12 +13,27 @@ type BackendMessagePart = { waveUrl?:string; transcript?:string; type: string; t
 type BackendContextMessage = { name?: string; Name?: string; role?: string; Role?: string; content?: string; Content?: string; parts?: unknown; Parts?: unknown }
 type BackendAgentRun = { contextMessages?: BackendContextMessage[]; retrievedChunks?: Array<{ content?: string; score?: number; documentId?: string; id?: string }> }
 type BackendMessage = { mentionNames?: Record<string, string>; timeline?: MessageTimeline; id: string; question: string; parts?: unknown; answer?: string; answerParts?: unknown; senderName?: string; senderId?: string; senderBlockedIds?: string[] | null; botId?: string; conversationId?: string; conversationType?: string; eventType?: string; status: string; eventAt?: string; platformMessageId?: string; conversationName: string; botName: string; model?: string; inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; cacheWriteTokens?: number; cacheHitRate?: number | null; estimatedCost?: number | null; modelLatencyMs?: number; contextLatencyMs?: number; retrievalLatencyMs?: number; deliveryLatencyMs?: number; latencyMs?: number; knowledgeHits?: number; deliveryStatus?: string; deliveryError?: string; traceId?: string; agentRuns?: BackendAgentRun[]; handoffStatus?: HandoffStatus | null; ticketNumber?: string | null; humanRepliedAt?: string | null; humanRepliedBy?: string | null; humanReplyContent?: string | null; humanDeliveryStatus?: MessageRecord['humanDeliveryStatus']; humanDeliveryError?: string | null }
-type BackendKnowledgeBase = { id: string; name: string; description: string; embeddingProfileId?: string; embeddingModel: string; documentCount: number | string; entryCount?: number | string; chunkCount: number | string; createdAt?: string }
+type BackendKnowledgeBase = { id: string; name: string; description: string; embeddingProfileId?: string; embeddingModel: string; chunkSettings?: KnowledgeChunkSettings; documentCount: number | string; entryCount?: number | string; chunkCount: number | string; createdAt?: string }
+
+export const defaultChunkSettings = (): KnowledgeChunkSettings => ({
+  mode: 'smart',
+  chunkSize: 600,
+  chunkOverlap: 80,
+  parentSize: 1200,
+  childSize: 240,
+  childOverlap: 30,
+  semanticThreshold: 85,
+  separators: ['\n\n', '\n'],
+  prependTitle: true,
+  cleanWhitespace: true,
+  contextualEnrich: false,
+  contextualProfileId: '',
+})
 type BackendKnowledgeDocument = { id: string; name: string; status: string; sizeBytes: number; chunkCount?: number | string; imageCount?: number | string; lastError?: string; createdAt?: string; updatedAt?: string }
 type BackendKnowledgeDetail = BackendKnowledgeBase & { documents: BackendKnowledgeDocument[]; boundConversations?: Array<{ id: string; name: string }>; boundAgents?: Array<{ id: string; name: string }> }
-type BackendPipeline = { sender?: string; senderId?: string; mentionNames?: Record<string, string>; timeline?: MessageTimeline; id: string; time: string; bot: string; conversation: string; content: string; eventType?: string; eventMs: number; contextMs: number; contextLabel?: string; contextStatus?: Status; retrieval: { status: Status; ms: number; hit: string }; model: { status: Status; ms?: number; name?: string }; delivery: { status: Status; ms?: number }; totalMs: number }
+type BackendPipeline = { sender?: string; senderId?: string; mentionNames?: Record<string, string>; timeline?: MessageTimeline; id: string; time: string; bot: string; botId?: string; conversation: string; conversationId?: string; content: string; eventType?: string; eventMs: number; contextMs: number; contextLabel?: string; contextStatus?: Status; retrieval: { status: Status; ms: number; hit: string }; model: { status: Status; ms?: number; name?: string }; modelProfileId?: string; knowledgeBaseIds?: string[]; hitKnowledgeBases?: SystemOverview['pipelines'][number]['hitKnowledgeBases']; delivery: { status: Status; ms?: number }; totalMs: number }
 type BackendAlert = AlertItem
-type BackendOverview = { bots: number; conversations: number; messages24h: number; totalEvents?: number; triggered?: number; successful?: number; failedHandled?: number; repliedCount?: number; triggeredConversations?: number; averageLatencyMs?: number; slowCalls?: number; modelCalls?: number; sentDeliveries?: number; totalDeliveries?: number; pendingTasks: number; pendingInbox?: number; pendingOutbox?: number; pendingDocuments?: number; processingDocuments?: number; failedTasks?: number; readyDocuments: number; failedDocuments?: number; totalDocuments?: number; pipelines?: BackendPipeline[]; alerts?: BackendAlert[]; knowledgeQueues?: Array<{ id: string; name: string; progress: number; eta: string }>; activeTasks?: ActiveTask[]; queuedTasks?: number; processingTasks?: number; knowledge?: { documentCount: number; entryCount: number; indexedCount: number; indexedRatio: number }; stageAverages?: Array<{ label: string; averageMs: number; samples: number; startOffsetMs?: number }>; version: string }
+type BackendOverview = { bots: number; conversations: number; messages24h: number; totalEvents?: number; triggered?: number; successful?: number; failedHandled?: number; repliedCount?: number; triggeredConversations?: number; averageLatencyMs?: number; slowCalls?: number; modelCalls?: number; sentDeliveries?: number; totalDeliveries?: number; pendingTasks: number; pendingInbox?: number; pendingOutbox?: number; pendingDocuments?: number; processingDocuments?: number; failedTasks?: number; readyDocuments: number; failedDocuments?: number; totalDocuments?: number; pipelines?: BackendPipeline[]; alerts?: BackendAlert[]; knowledgeQueues?: Array<{ id: string; name: string; progress: number; eta: string }>; activeTasks?: ActiveTask[]; queuedTasks?: number; processingTasks?: number; knowledge?: { documentCount: number; entryCount: number; indexedCount: number; indexedRatio: number }; stageAverages?: Array<{ label: string; averageMs: number; samples: number; startOffsetMs?: number }>; topology?: SystemOverview['topology']; hourlyTrend?: SystemOverview['hourlyTrend']; version: string }
 
 const clone = <T>(value: T): T => structuredClone(value)
 // 选填单价：没填就传 null，让后端清空。
@@ -99,7 +114,7 @@ function mapKnowledgeBase(item: BackendKnowledgeBase, documents: BackendKnowledg
   const ready = documents.filter((document) => document.status === 'ready').length
   const progress = documents.length ? Math.round(ready / documents.length * 100) : (chunkCount > 0 ? 100 : 0)
   const hasFailure = documents.some((document) => document.status === 'failed')
-  return { id: item.id, name: item.name, description: item.description, scope: 'global', documents: documentCount, entries: Number(item.entryCount || 0), chunks: chunkCount, progress, status: hasFailure ? 'failed' : progress === 100 ? 'success' : documents.some((document) => document.status === 'processing') ? 'processing' : 'pending', model: item.embeddingModel, embeddingProfileId: item.embeddingProfileId || '', updatedAt: dateText(item.createdAt), documentList: documents.map(mapDocument) }
+  return { id: item.id, name: item.name, description: item.description, scope: 'global', documents: documentCount, entries: Number(item.entryCount || 0), chunks: chunkCount, progress, status: hasFailure ? 'failed' : progress === 100 ? 'success' : documents.some((document) => document.status === 'processing') ? 'processing' : 'pending', model: item.embeddingModel, embeddingProfileId: item.embeddingProfileId || '', chunkSettings: item.chunkSettings ? { ...defaultChunkSettings(), ...item.chunkSettings } : defaultChunkSettings(), updatedAt: dateText(item.createdAt), documentList: documents.map(mapDocument) }
 }
 
 export const api = {
@@ -152,13 +167,47 @@ export const api = {
       view.knowledge.progress = Math.round(raw.knowledge.indexedRatio * 100)
     }
     view.stageAverages = (raw.stageAverages || []).map(s => ({ label: s.label, ms: s.averageMs, startMs: s.startOffsetMs, status: 'success', detail: s.samples + ' 次' }))
-    view.active = raw.activeTasks ?? view.pipelines
-      .filter(row => row.timeline && row.timeline.totalMs == null && row.timeline.stages.some(s => s.status === 'processing' || s.status === 'pending'))
-      .map(row => {
-        const stages = row.timeline!.stages
-        const current = stages.find(s => s.status === 'processing') ?? stages.find(s => s.status === 'pending')
-        return { id: row.id, bot: row.bot, conversation: row.conversation || '', sender: '', question: row.content || '', stage: current?.label || '处理中', elapsedMs: stages.at(-1)?.elapsedMs }
-      })
+    if (raw.topology) {
+      view.topology = {
+        bots: raw.topology.bots || [],
+        conversations: raw.topology.conversations || [],
+        knowledgeBases: raw.topology.knowledgeBases || [],
+        models: raw.topology.models || [],
+        memory: raw.topology.memory || { subjectCount: 0, memoryCount: 0, groupMemoryCount: 0 },
+      }
+    }
+    if (raw.hourlyTrend) {
+      view.hourlyTrend = raw.hourlyTrend
+    }
+    view.active = raw.activeTasks
+      ? raw.activeTasks.map(task => {
+          rememberMentionNames(task.mentionNames)
+          return { ...task, time: task.time ? timeText(task.time) : undefined }
+        })
+      : view.pipelines
+          .filter(row => row.timeline && row.timeline.totalMs == null && row.timeline.stages.some(s => s.status === 'processing' || s.status === 'pending'))
+          .map(row => {
+            const stages = row.timeline!.stages
+            const current = stages.find(s => s.status === 'processing') ?? stages.find(s => s.status === 'pending')
+            return {
+              id: row.id,
+              bot: row.bot,
+              botId: row.botId,
+              conversation: row.conversation || '',
+              conversationId: row.conversationId,
+              sender: row.sender || '',
+              question: row.content || '',
+              stage: current?.label || '处理中',
+              elapsedMs: stages.at(-1)?.elapsedMs,
+              time: row.time,
+              mentionNames: row.mentionNames,
+              timeline: row.timeline,
+              knowledgeBaseIds: row.knowledgeBaseIds,
+              hitKnowledgeBases: row.hitKnowledgeBases,
+              modelProfileId: row.modelProfileId,
+              modelName: row.model?.name,
+            }
+          })
     return view
   }, mockOverview),
   bots: {
@@ -199,7 +248,7 @@ export const api = {
   knowledge: {
     list: () => loadOrMock(async () => (await request<BackendKnowledgeBase[]>({ url: '/knowledge-bases' })).map((item) => mapKnowledgeBase(item)), mockKnowledgeBases),
     get: async (id: string) => { const detail = await request<BackendKnowledgeDetail>({ url: `/knowledge-bases/${id}` }); return { ...mapKnowledgeBase(detail, detail.documents || []), boundConversations: detail.boundConversations || [], boundAgents: detail.boundAgents || [] } },
-    create: (name: string, description: string, embeddingProfileId: string) => request<{ id: string }>({ method: 'POST', url: '/knowledge-bases', data: { name, description, embeddingProfileId } }, { id: `kb-${Date.now()}` }),
+    create: (name: string, description: string, embeddingProfileId: string, chunkSettings?: KnowledgeChunkSettings) => request<{ id: string }>({ method: 'POST', url: '/knowledge-bases', data: { name, description, embeddingProfileId, ...(chunkSettings ? { chunkSettings } : {}) } }, { id: `kb-${Date.now()}` }),
     upload: (id: string, file: File) => { const data = new FormData(); data.append('file', file); return request<{ id: string; status: string }>({ method: 'POST', url: `/knowledge-bases/${id}/documents`, data }, { id: `doc-${Date.now()}`, status: 'pending' }) },
     retryDocument: (id: string, documentId: string) => request<{ queued: boolean }>({ method: 'POST', url: `/knowledge-bases/${id}/documents/${documentId}/retry` }, { queued: true }),
     remove: (id: string) => request<{ deleted: boolean }>({ method: 'DELETE', url: `/knowledge-bases/${id}` }, { deleted: true }),
@@ -225,6 +274,20 @@ export const api = {
     chunkImageUrl: (id: string, chunkId: string) => `/api/knowledge-bases/${id}/chunks/${chunkId}/image`,
     map: (id: string) => request<KnowledgeMapData>({ url: `/knowledge-bases/${id}/map` }),
     documentChunks: (id: string, documentId: string) => request<KnowledgeDocumentChunk[]>({ url: `/knowledge-bases/${id}/documents/${documentId}/chunks` }),
+    updateChunkSettings: (id: string, chunkSettings: KnowledgeChunkSettings, reindex = false) => request<{ chunkSettings: KnowledgeChunkSettings; requeuedDocuments: number }>({ method: 'PUT', url: `/knowledge-bases/${id}/chunk-settings`, data: { chunkSettings, reindex } }),
+    previewChunks: (id: string, payload: { documentId?: string; sampleText?: string; fileName?: string; file?: File; chunkSettings?: KnowledgeChunkSettings; runAI?: boolean }) => {
+      if (payload.file) {
+        const data = new FormData()
+        data.append('file', payload.file)
+        if (payload.chunkSettings) data.append('chunkSettings', JSON.stringify(payload.chunkSettings))
+        if (payload.runAI) data.append('runAI', 'true')
+        return request<ChunkPreviewResponse>({ method: 'POST', url: `/knowledge-bases/${id}/preview-chunks`, data, timeout: 120000 })
+      }
+      return request<ChunkPreviewResponse>({ method: 'POST', url: `/knowledge-bases/${id}/preview-chunks`, data: payload, timeout: 120000 })
+    },
+    createChunk: (id: string, documentId: string, data: { content: string; heading?: string; parentContent?: string }) => request<KnowledgeDocumentChunk>({ method: 'POST', url: `/knowledge-bases/${id}/documents/${documentId}/chunks`, data }),
+    updateChunk: (id: string, documentId: string, chunkId: string, data: { content: string; heading?: string; parentContent?: string }) => request<KnowledgeDocumentChunk>({ method: 'PUT', url: `/knowledge-bases/${id}/documents/${documentId}/chunks/${chunkId}`, data }),
+    deleteChunk: (id: string, documentId: string, chunkId: string) => request<{ deleted: boolean }>({ method: 'DELETE', url: `/knowledge-bases/${id}/documents/${documentId}/chunks/${chunkId}` }),
     test: (id: string, query: string) => loadOrMock(() => request<KnowledgeSearchHit[]>({ method: 'POST', url: `/knowledge-bases/${id}/search`, data: { query, limit: 8 } }), [{ content: '命中知识片段：机器人通过统一消息入口接收 QQ Webhook 事件。', score: 0.92 }]),
   },
   system: {

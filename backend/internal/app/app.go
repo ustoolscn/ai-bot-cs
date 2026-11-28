@@ -146,7 +146,12 @@ func (a *App) Router() http.Handler {
 	auth.GET("/knowledge-bases/:id/export", a.exportKnowledge)
 	auth.GET("/knowledge-bases/:id", a.getKB)
 	auth.GET("/knowledge-bases/:id/map", a.getKBMap)
+	auth.PUT("/knowledge-bases/:id/chunk-settings", a.updateKBChunkSettings)
+	auth.POST("/knowledge-bases/:id/preview-chunks", a.previewKBChunks)
 	auth.GET("/knowledge-bases/:id/documents/:documentId/chunks", a.listDocumentChunks)
+	auth.POST("/knowledge-bases/:id/documents/:documentId/chunks", a.createDocumentChunk)
+	auth.PUT("/knowledge-bases/:id/documents/:documentId/chunks/:chunkId", a.updateDocumentChunk)
+	auth.DELETE("/knowledge-bases/:id/documents/:documentId/chunks/:chunkId", a.deleteDocumentChunk)
 	auth.DELETE("/knowledge-bases/:id", a.deleteKB)
 	auth.POST("/knowledge-bases/:id/documents", a.uploadDocument)
 	auth.DELETE("/knowledge-bases/:id/documents/:documentId", a.deleteDocument)
@@ -972,22 +977,29 @@ func (a *App) getMessage(c *gin.Context) {
 }
 
 func (a *App) listKBs(c *gin.Context) {
-	queryList(c, a, `SELECT k.id::text,(SELECT count(*) FROM knowledge_gaps g WHERE g.knowledge_base_id=k.id AND g.status='open') AS "openGaps",(SELECT count(*) FROM message_feedback f WHERE f.knowledge_base_id=k.id AND NOT f.is_read AND f.rating IN ('bad','wrong','unhelpful')) AS "unreadNegativeFeedback",k.name,k.description,k.embedding_profile_id::text AS "embeddingProfileId",k.embedding_model AS "embeddingModel",(SELECT count(*) FROM knowledge_entries e WHERE e.knowledge_base_id=k.id AND e.status='published') AS "entryCount",COUNT(DISTINCT d.id) AS "documentCount",COUNT(ch.id) AS "chunkCount",k.created_at AS "createdAt" FROM knowledge_bases k LEFT JOIN knowledge_documents d ON d.knowledge_base_id=k.id LEFT JOIN knowledge_chunks ch ON ch.document_id=d.id GROUP BY k.id ORDER BY k.created_at DESC`)
+	queryList(c, a, `SELECT k.id::text,(SELECT count(*) FROM knowledge_gaps g WHERE g.knowledge_base_id=k.id AND g.status='open') AS "openGaps",(SELECT count(*) FROM message_feedback f WHERE f.knowledge_base_id=k.id AND NOT f.is_read AND f.rating IN ('bad','wrong','unhelpful')) AS "unreadNegativeFeedback",k.name,k.description,k.embedding_profile_id::text AS "embeddingProfileId",k.embedding_model AS "embeddingModel",k.chunk_settings AS "chunkSettings",(SELECT count(*) FROM knowledge_entries e WHERE e.knowledge_base_id=k.id AND e.status='published') AS "entryCount",COUNT(DISTINCT d.id) AS "documentCount",COUNT(ch.id) AS "chunkCount",k.created_at AS "createdAt" FROM knowledge_bases k LEFT JOIN knowledge_documents d ON d.knowledge_base_id=k.id LEFT JOIN knowledge_chunks ch ON ch.document_id=d.id GROUP BY k.id ORDER BY k.created_at DESC`)
 }
 func (a *App) createKB(c *gin.Context) {
 	var in struct {
-		Name               string `json:"name"`
-		Description        string `json:"description"`
-		EmbeddingProfileID string `json:"embeddingProfileId"`
+		Name               string          `json:"name"`
+		Description        string          `json:"description"`
+		EmbeddingProfileID string          `json:"embeddingProfileId"`
+		ChunkSettings      json.RawMessage `json:"chunkSettings"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.Name == "" || in.EmbeddingProfileID == "" {
 		fail(c, 400, "invalid_request", "名称和 Embedding 配置必填")
 		return
 	}
+	chunkSettingsJSON := "{}"
+	if len(strings.TrimSpace(string(in.ChunkSettings))) > 0 {
+		chunkSettingsJSON = jsonString(knowledge.ParseChunkConfig(in.ChunkSettings))
+	} else {
+		chunkSettingsJSON = jsonString(knowledge.DefaultChunkConfig())
+	}
 	var model, id string
 	err := a.db.QueryRow(c, "SELECT model FROM model_profiles WHERE id=$1 AND kind='embedding'", in.EmbeddingProfileID).Scan(&model)
 	if err == nil {
-		err = a.db.QueryRow(c, "INSERT INTO knowledge_bases(name,description,embedding_profile_id,embedding_model) VALUES($1,$2,$3,$4) RETURNING id::text", in.Name, in.Description, in.EmbeddingProfileID, model).Scan(&id)
+		err = a.db.QueryRow(c, "INSERT INTO knowledge_bases(name,description,embedding_profile_id,embedding_model,chunk_settings) VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id::text", in.Name, in.Description, in.EmbeddingProfileID, model, chunkSettingsJSON).Scan(&id)
 	}
 	if err != nil {
 		fail(c, 400, "invalid_embedding_profile", "Embedding 配置无效")
@@ -996,7 +1008,7 @@ func (a *App) createKB(c *gin.Context) {
 	created(c, gin.H{"id": id})
 }
 func (a *App) getKB(c *gin.Context) {
-	rows, err := a.db.Query(c, `SELECT k.id::text,k.name,k.description,k.embedding_profile_id::text AS "embeddingProfileId",k.embedding_model AS "embeddingModel",
+	rows, err := a.db.Query(c, `SELECT k.id::text,k.name,k.description,k.embedding_profile_id::text AS "embeddingProfileId",k.embedding_model AS "embeddingModel",k.chunk_settings AS "chunkSettings",
 		COALESCE((SELECT json_agg(json_build_object('id',s.id,'name',s.name) ORDER BY s.name,s.id)
         FROM bot_services s LEFT JOIN system_settings g ON g.key='agent_settings'
         WHERE COALESCE(s.settings->'knowledgeBaseIds',g.value->'knowledgeBaseIds') ? k.id::text
@@ -1163,7 +1175,7 @@ func (a *App) searchKB(c *gin.Context) {
 		fail(c, 502, "model_error", err.Error())
 		return
 	}
-	rows, err := a.db.Query(c, `SELECT id::text,COALESCE(document_id::text,'') AS "documentId",COALESCE(entry_id::text,'') AS "entryId",content,EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=knowledge_chunks.id) AS "hasImage",1-(embedding <=> $1::vector) AS score FROM knowledge_chunks WHERE knowledge_base_id=$2 AND EXISTS(SELECT FROM knowledge_bases WHERE id=$2 AND embedding_profile_id=$4) ORDER BY embedding <=> $1::vector LIMIT $3`, vectorLiteral(vs[0]), c.Param("id"), in.Limit, pid)
+	rows, err := a.db.Query(c, `SELECT id::text,COALESCE(document_id::text,'') AS document_id,COALESCE(document_id::text,'') AS "documentId",COALESCE(entry_id::text,'') AS "entryId",content,COALESCE(metadata->>'heading','') AS heading,COALESCE(metadata->>'parentContent','') AS "parentContent",COALESCE(metadata->>'mode','') AS mode,COALESCE(metadata->>'contextSummary','') AS "contextSummary",EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=knowledge_chunks.id) AS "hasImage",1-(embedding <=> $1::vector) AS score FROM knowledge_chunks WHERE knowledge_base_id=$2 AND EXISTS(SELECT FROM knowledge_bases WHERE id=$2 AND embedding_profile_id=$4) ORDER BY embedding <=> $1::vector LIMIT $3`, vectorLiteral(vs[0]), c.Param("id"), in.Limit, pid)
 	if err != nil {
 		fail(c, 500, "search_error", "检索失败")
 		return

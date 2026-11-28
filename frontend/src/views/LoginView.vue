@@ -18,7 +18,7 @@
       <div class="login-card tech-cockpit">
         <div class="card-glow-line" aria-hidden="true" />
         <div class="login-brand">
-          <div class="brand-halo"><Mascot head-only :size="38" /></div>
+          <div class="brand-halo"><BrandLogo icon-only :size="40" /></div>
           <div>
             <strong>控制台登录</strong>
             <span>进入 AI 中枢与 3D 认知宇宙</span>
@@ -39,7 +39,7 @@
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance, FormRules } from 'element-plus'
-import Mascot from '@/components/fx/Mascot.vue'
+import BrandLogo from '@/components/BrandLogo.vue'
 import NeuralCoreCanvas from '@/components/three/NeuralCoreCanvas.vue'
 import { useAuthStore } from '@/stores/auth'
 import { mockFallbackEnabled } from '@/api/client'

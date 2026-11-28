@@ -86,11 +86,16 @@
       </div>
 
       <div v-if="current" class="hud-card kb-stats-strip">
-        <span><b>{{ current.documents }}</b> 文档</span>
-        <span><b>{{ current.entries ?? 0 }}</b> 问答</span>
-        <span><b>{{ current.chunks.toLocaleString() }}</b> 切片</span>
-        <span><b>{{ current.progress }}%</b> 索引</span>
-        <button type="button" class="model-link" :title="`点击更换向量模型：${current.model}`" @click="openModelSwitch">{{ current.model }}</button>
+        <div class="kb-stats-nums">
+          <span><b>{{ current.documents }}</b> 文档</span>
+          <span><b>{{ current.entries ?? 0 }}</b> 问答</span>
+          <span><b>{{ current.chunks.toLocaleString() }}</b> 切片</span>
+          <span><b>{{ current.progress }}%</b> 索引</span>
+        </div>
+        <div class="kb-stats-pills">
+          <button type="button" class="model-link" title="配置文档智能分段与父子切片策略" @click="strategyModalOpen = true">{{ chunkStrategyBadge }}</button>
+          <button type="button" class="model-link" :title="`点击更换向量模型：${current.model}`" @click="openModelSwitch">{{ current.model }}</button>
+        </div>
       </div>
     </div>
 
@@ -127,6 +132,7 @@
           :selection="inspectorSelection"
           :search-hits="searchHits"
           :unread-feedback-count="unreadByKb[current.id] || 0"
+          :chunk-version="chunkVersion"
           @select="onSelectNode"
           @close="inspectorOpen = false"
           @focus-cluster="focusCluster3D"
@@ -134,6 +140,9 @@
           @retry-doc="retryDocById"
           @delete-doc-index="deleteDocIndexById"
           @delete-doc="deleteDocById"
+          @create-chunk="openChunkCreate"
+          @edit-chunk="openChunkEdit"
+          @delete-chunk="deleteChunkItem"
           @edit-entry="editEntryById"
           @delete-entry="deleteEntryById"
           @quick-approve="quickApproveById"
@@ -238,7 +247,7 @@
           <el-segmented :model-value="drawerTab" :options="drawerTabOptions" @update:model-value="(v: string | number | boolean) => openDrawerTab(v as DrawerTab)" />
         </div>
 
-        <KnowledgeDocuments v-if="drawerTab === 'documents'" :base="current" @changed="refreshCurrent" @inspect="openDocChunkDrawer" />
+        <KnowledgeDocuments v-if="drawerTab === 'documents'" :base="current" @changed="refreshCurrent" @inspect="openDocChunkDrawer" @open-strategy="strategyModalOpen = true" />
 
         <template v-else-if="drawerTab === 'entries'">
           <div class="toolbar kb-toolbar">
@@ -365,7 +374,7 @@
       <template #footer><el-button :disabled="removing" @click="removeVisible = false">取消</el-button><el-button type="danger" :loading="removing" :disabled="removeConfirm.trim() !== current?.name" @click="removeKb">永久删除</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="createVisible" title="新建知识库" width="540px" append-to-body>
+    <el-dialog v-model="createVisible" title="新建知识库" width="560px" append-to-body>
       <el-form label-position="top">
         <div class="dlg-stack">
           <div class="dlg-section">
@@ -374,8 +383,16 @@
             <el-form-item label="说明"><el-input v-model="createForm.description" type="textarea" :rows="3" /></el-form-item>
           </div>
           <div class="dlg-section">
-            <div class="dlg-section-head"><strong>向量索引引擎</strong><span>决定文本与图片语义检索能力</span></div>
+            <div class="dlg-section-head"><strong>向量与分段策略</strong></div>
             <el-form-item label="Embedding 模型"><el-select v-model="createForm.embeddingProfileId"><el-option v-for="model in embeddingModels" :key="model.id" :label="`${model.name} · ${model.model}`" :value="model.id" /></el-select></el-form-item>
+            <el-form-item label="默认文档分段预设">
+              <el-select v-model="createForm.chunkPreset">
+                <el-option label="智能结构 · 600字（推荐）" value="smart-600" />
+                <el-option label="AI 语义断点 + 上下文增强" value="semantic-ai" />
+                <el-option label="父子分段 · 240/1200字" value="parent-child" />
+                <el-option label="短问答 / 制度 · 400字" value="smart-400" />
+              </el-select>
+            </el-form-item>
           </div>
         </div>
       </el-form>
@@ -410,16 +427,78 @@
       <template #footer><el-button :disabled="importing" @click="importVisible = false">取消</el-button><el-button type="primary" :loading="importing" :disabled="!importForm.file || !importForm.embeddingProfileId" @click="runImport">导入</el-button></template>
     </el-dialog>
 
-    <el-drawer v-model="chunkDrawerOpen" :title="`文档切片预览 · ${chunkDrawerDoc?.name || ''}`" size="560px" append-to-body>
-      <div v-loading="chunkDrawerLoading" class="test-results">
-        <div v-for="ch in chunkDrawerList" :key="ch.id">
-          <strong>切片 #{{ ch.chunkIndex + 1 }}<span v-if="ch.hasImage" class="hit-image-tag">带截图</span></strong>
-          <p>{{ ch.content }}</p>
-          <a v-if="ch.hasImage && ch.imageUrl" :href="ch.imageUrl" target="_blank" rel="noopener" class="hit-image"><img :src="ch.imageUrl" alt="切片截图" loading="lazy"></a>
+    <el-drawer v-model="chunkDrawerOpen" :title="`文档切片明细 · ${chunkDrawerDoc?.name || ''}`" size="min(640px, 94vw)" append-to-body>
+      <div class="chunk-drawer-bar">
+        <span class="muted">共 {{ chunkDrawerList.length }} 段切片 · 当前策略：{{ chunkStrategyBadge }}</span>
+        <div class="chunk-drawer-actions">
+          <el-button size="small" @click="strategyModalOpen = true">调整分段策略</el-button>
+          <el-button v-if="chunkDrawerDoc" size="small" type="primary" :icon="Plus" @click="openChunkCreate(chunkDrawerDoc.id)">新增切片</el-button>
         </div>
-        <p v-if="!chunkDrawerLoading && !chunkDrawerList.length" class="muted">该文档还没有切片数据。</p>
+      </div>
+      <div v-loading="chunkDrawerLoading" class="test-results chunk-drawer-list">
+        <article v-for="ch in chunkDrawerList" :key="ch.id" class="chunk-card-item">
+          <div class="chunk-card-head">
+            <div class="chunk-card-badges">
+              <strong>切片 #{{ ch.chunkIndex + 1 }}</strong>
+              <span v-if="ch.mode === 'semantic'" class="hit-image-tag chunk-tag-sem">AI语义</span>
+              <span v-if="ch.contextSummary" class="hit-image-tag chunk-tag-ai">AI增强</span>
+              <span v-if="ch.heading" class="hit-image-tag chunk-tag-head">{{ ch.heading }}</span>
+              <span v-if="ch.mode === 'parent_child'" class="hit-image-tag chunk-tag-pc">父子检索</span>
+              <span v-if="ch.hasImage" class="hit-image-tag">带截图</span>
+              <span class="muted chunk-chars">{{ ch.charCount ?? ch.content.length }} 字</span>
+            </div>
+            <div v-if="chunkDrawerDoc" class="chunk-card-ops">
+              <el-button link type="primary" size="small" @click="openChunkEdit(chunkDrawerDoc.id, ch)">编辑</el-button>
+              <el-button link type="danger" size="small" @click="deleteChunkItem(chunkDrawerDoc.id, ch)">删除</el-button>
+            </div>
+          </div>
+          <div v-if="ch.contextSummary" class="chunk-ctx-drawer-tip"><strong>AI 上下文：</strong>{{ ch.contextSummary }}</div>
+          <p class="chunk-card-text">{{ ch.content }}</p>
+          <div v-if="ch.parentContent && ch.parentContent !== ch.content" class="chunk-parent-box">
+            <button type="button" class="chunk-parent-btn" @click="toggleDrawerParent(ch.id)">
+              {{ expandedDrawerParents.has(ch.id) ? '▾ 收起完整父块上下文（模型实际引用）' : '▸ 查看完整父块上下文（' + ch.parentContent.length + ' 字）' }}
+            </button>
+            <p v-if="expandedDrawerParents.has(ch.id)" class="chunk-parent-body">{{ ch.parentContent }}</p>
+          </div>
+          <a v-if="ch.hasImage && ch.imageUrl" :href="ch.imageUrl" target="_blank" rel="noopener" class="hit-image"><img :src="ch.imageUrl" alt="切片截图" loading="lazy"></a>
+        </article>
+        <p v-if="!chunkDrawerLoading && !chunkDrawerList.length" class="muted">该文档还没有切片数据，可直接点右上角“新增切片”或调整策略重新索引。</p>
       </div>
     </el-drawer>
+
+    <el-dialog v-model="chunkEditVisible" :title="chunkEditForm.chunkId ? '编辑切片内容' : '手工新增切片'" width="620px" append-to-body>
+      <el-form label-position="top">
+        <div class="dlg-stack">
+          <div class="dlg-section">
+            <div class="dlg-section-head"><strong>切片内容与标题</strong></div>
+            <el-form-item label="章节标题 / 路径（选填）">
+              <el-input v-model="chunkEditForm.heading" placeholder="如：售后与退款规则 > 七天无理由" />
+            </el-form-item>
+            <el-form-item label="检索切片正文">
+              <el-input v-model="chunkEditForm.content" type="textarea" :rows="6" placeholder="填写供向量检索的语义文本" />
+            </el-form-item>
+            <el-form-item label="完整父块上下文（选填）">
+              <el-input v-model="chunkEditForm.parentContent" type="textarea" :rows="4" placeholder="留空则与正文一致" />
+            </el-form-item>
+          </div>
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="chunkEditVisible = false">取消</el-button>
+        <el-button type="primary" :loading="chunkEditSaving" @click="submitChunkEdit">保存并生成向量</el-button>
+      </template>
+    </el-dialog>
+
+    <ChunkStrategyModal
+      v-if="current"
+      v-model="strategyModalOpen"
+      :kb-id="current.id"
+      :kb-name="current.name"
+      :initial-settings="current.chunkSettings || mapData?.chunkSettings"
+      :documents="current.documentList"
+      :chat-models="chatModels"
+      @saved="onStrategySaved"
+    />
 
     <el-dialog v-model="modelSwitchVisible" title="更换向量模型" width="500px" append-to-body>
       <div class="dlg-stack">
@@ -446,12 +525,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import MaterialPicker from '@/components/MaterialPicker.vue'
 import KnowledgeUniverse3D from '@/components/three/KnowledgeUniverse3D.vue'
 import KnowledgeInspector from '@/components/knowledge/KnowledgeInspector.vue'
-import { api, sanitizeServiceError } from '@/api'
+import ChunkStrategyModal from '@/components/knowledge/ChunkStrategyModal.vue'
+import { api, defaultChunkSettings, sanitizeServiceError } from '@/api'
 import { ApiError } from '@/api/client'
 import { useBulkDelete } from '@/composables/useBulkDelete'
 import KnowledgeDocuments from './KnowledgeDocuments.vue'
 import { agentApi, feedbackSourceText, formatTime, ratingText, sourceText, draftsOf, type Candidate, type Entry, type MaterialDraft, type Feedback, type Gap, type LearningStats } from '@/api/agent'
-import type { KnowledgeBase, KnowledgeDocument, KnowledgeDocumentChunk, KnowledgeInspectorSelection, KnowledgeMapData, KnowledgeSearchHit, ModelProfile } from '@/types'
+import type { KnowledgeBase, KnowledgeChunkSettings, KnowledgeDocument, KnowledgeDocumentChunk, KnowledgeInspectorSelection, KnowledgeMapData, KnowledgeSearchHit, ModelProfile } from '@/types'
 
 type DrawerTab = 'documents' | 'entries' | 'candidates' | 'gaps' | 'feedback'
 
@@ -478,6 +558,7 @@ const pendingCandidates = ref<Candidate[]>([])
 const search = ref('')
 const filteredBases = computed(() => bases.value.filter(k => !search.value || `${k.name}${k.description}`.includes(search.value)))
 const embeddingModels = computed(() => models.value.filter(m => m.kind === 'embedding'))
+const chatModels = computed(() => models.value.filter(m => m.kind === 'chat'))
 
 // 3D 全景状态
 const atlasMode = ref<'galaxy' | 'semantic' | 'city'>('galaxy')
@@ -740,16 +821,99 @@ async function ignoreGapById(gapId: string) {
   if (row) { await ignoreGap(row); inspectorSelection.value = null }
 }
 
-// 文档切片抽屉
+// 分段策略与文档切片抽屉 / CRUD
+const strategyModalOpen = ref(false)
+const activeChunkSettings = computed(() => current.value?.chunkSettings || mapData.value?.chunkSettings || defaultChunkSettings())
+const chunkStrategyBadge = computed(() => {
+  const s = activeChunkSettings.value
+  const aiSuffix = s.contextualEnrich ? '+AI增强' : ''
+  if (s.mode === 'semantic') return `AI语义${aiSuffix}`
+  if (s.mode === 'parent_child') return `父子 ${s.childSize}/${s.parentSize}${aiSuffix}`
+  if (s.mode === 'custom') return `自定义 ${s.chunkSize}字${aiSuffix}`
+  return `智能 ${s.chunkSize}字${aiSuffix}`
+})
+async function onStrategySaved() {
+  await refreshCurrent()
+}
+
+const chunkVersion = ref(0)
 const chunkDrawerOpen = ref(false), chunkDrawerLoading = ref(false), chunkDrawerDoc = ref<KnowledgeDocument | null>(null), chunkDrawerList = ref<KnowledgeDocumentChunk[]>([])
+const expandedDrawerParents = ref<Set<string>>(new Set())
+function toggleDrawerParent(id: string) {
+  const next = new Set(expandedDrawerParents.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  expandedDrawerParents.value = next
+}
 async function openDocChunkDrawer(doc: KnowledgeDocument) {
   if (!current.value) return
   chunkDrawerDoc.value = doc
   chunkDrawerOpen.value = true
+  expandedDrawerParents.value = new Set()
+  await reloadChunkDrawer(doc.id)
+}
+async function reloadChunkDrawer(docId: string) {
+  if (!current.value) return
   chunkDrawerLoading.value = true
-  try { chunkDrawerList.value = await api.knowledge.documentChunks(current.value.id, doc.id) }
+  try { chunkDrawerList.value = await api.knowledge.documentChunks(current.value.id, docId) }
   catch { chunkDrawerList.value = [] }
   finally { chunkDrawerLoading.value = false }
+}
+
+const chunkEditVisible = ref(false), chunkEditSaving = ref(false)
+const chunkEditForm = reactive({ docId: '', chunkId: '', heading: '', content: '', parentContent: '' })
+function openChunkCreate(docId: string) {
+  Object.assign(chunkEditForm, { docId, chunkId: '', heading: '', content: '', parentContent: '' })
+  chunkEditVisible.value = true
+}
+function openChunkEdit(docId: string, chunk: KnowledgeDocumentChunk) {
+  Object.assign(chunkEditForm, {
+    docId,
+    chunkId: chunk.id,
+    heading: chunk.heading || '',
+    content: chunk.content,
+    parentContent: chunk.parentContent && chunk.parentContent !== chunk.content ? chunk.parentContent : '',
+  })
+  chunkEditVisible.value = true
+}
+async function submitChunkEdit() {
+  if (!current.value || !chunkEditForm.content.trim()) { ElMessage.warning('请填写切片正文内容'); return }
+  chunkEditSaving.value = true
+  try {
+    const payload = {
+      heading: chunkEditForm.heading.trim(),
+      content: chunkEditForm.content.trim(),
+      parentContent: chunkEditForm.parentContent.trim(),
+    }
+    if (chunkEditForm.chunkId) {
+      await api.knowledge.updateChunk(current.value.id, chunkEditForm.docId, chunkEditForm.chunkId, payload)
+      ElMessage.success('切片已更新并重算向量')
+    } else {
+      await api.knowledge.createChunk(current.value.id, chunkEditForm.docId, payload)
+      ElMessage.success('已新增切片并生成向量')
+    }
+    chunkEditVisible.value = false
+    chunkVersion.value++
+    if (chunkDrawerOpen.value && chunkDrawerDoc.value?.id === chunkEditForm.docId) await reloadChunkDrawer(chunkEditForm.docId)
+    await refreshCurrent()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '保存切片失败')
+  } finally {
+    chunkEditSaving.value = false
+  }
+}
+async function deleteChunkItem(docId: string, chunk: KnowledgeDocumentChunk) {
+  if (!current.value) return
+  try { await ElMessageBox.confirm(`确认删除切片 #${chunk.chunkIndex + 1}？删除后将不再被向量检索召回。`, '删除切片', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }) } catch { return }
+  try {
+    await api.knowledge.deleteChunk(current.value.id, docId, chunk.id)
+    ElMessage.success('切片已删除')
+    chunkVersion.value++
+    if (chunkDrawerOpen.value && chunkDrawerDoc.value?.id === docId) await reloadChunkDrawer(docId)
+    await refreshCurrent()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '删除切片失败')
+  }
 }
 
 // 反馈已读
@@ -818,13 +982,19 @@ async function ignoreGap(row: Gap) { try { await agentApi.learning.ignoreGap(row
 
 // 新建与删除知识库
 const createVisible = ref(false)
-const createForm = reactive({ name: '', description: '', embeddingProfileId: '' })
+const createForm = reactive({ name: '', description: '', embeddingProfileId: '', chunkPreset: 'smart-600' as 'smart-600' | 'semantic-ai' | 'parent-child' | 'smart-400' })
+function presetToChunkSettings(preset: 'smart-600' | 'semantic-ai' | 'parent-child' | 'smart-400'): KnowledgeChunkSettings {
+  if (preset === 'semantic-ai') return { ...defaultChunkSettings(), mode: 'semantic', semanticThreshold: 85, chunkSize: 800, chunkOverlap: 40, contextualEnrich: true }
+  if (preset === 'parent-child') return { ...defaultChunkSettings(), mode: 'parent_child', parentSize: 1200, childSize: 240, childOverlap: 30 }
+  if (preset === 'smart-400') return { ...defaultChunkSettings(), mode: 'smart', chunkSize: 400, chunkOverlap: 50 }
+  return defaultChunkSettings()
+}
 async function createKb() {
   if (!createForm.name.trim() || !createForm.embeddingProfileId) { ElMessage.error('请填写名称并选择 Embedding 模型'); return }
   try {
-    const result = await api.knowledge.create(createForm.name, createForm.description, createForm.embeddingProfileId)
+    const result = await api.knowledge.create(createForm.name, createForm.description, createForm.embeddingProfileId, presetToChunkSettings(createForm.chunkPreset))
     createVisible.value = false
-    Object.assign(createForm, { name: '', description: '', embeddingProfileId: embeddingModels.value[0]?.id || '' })
+    Object.assign(createForm, { name: '', description: '', embeddingProfileId: embeddingModels.value[0]?.id || '', chunkPreset: 'smart-600' })
     ElMessage.success('知识库已创建')
     await router.replace({ query: { kb: result.id } })
     await reload()
@@ -1035,14 +1205,16 @@ useAdminEvents(['knowledge_bases', 'knowledge_documents', 'knowledge_entries', '
 
 .kb-stats-strip {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 7px 12px;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+  padding: 8px 12px;
   font-size: 12px;
   color: #94a3b8;
   font-variant-numeric: tabular-nums;
 }
+.kb-stats-nums { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.kb-stats-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .kb-stats-strip b { color: #f1f5f9; font-weight: 600; margin-right: 2px; }
 .model-link {
   max-width: 150px;
@@ -1142,7 +1314,7 @@ useAdminEvents(['knowledge_bases', 'knowledge_documents', 'knowledge_entries', '
   scrollbar-width: none;
 }
 .dock-bar::-webkit-scrollbar { display: none; }
-.dock-seg { display: flex; align-items: center; gap: 4px; flex: none; }
+.dock-seg { display: flex; align-items: center; gap: 6px; flex: none; }
 .dock-sep { width: 1px; height: 20px; background: rgba(148, 163, 184, 0.22); flex: none; }
 .dock-btn {
   position: relative;
@@ -1150,7 +1322,7 @@ useAdminEvents(['knowledge_bases', 'knowledge_documents', 'knowledge_entries', '
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 13px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
@@ -1200,9 +1372,27 @@ useAdminEvents(['knowledge_bases', 'knowledge_documents', 'knowledge_entries', '
 .qa-thumb { flex: none; position: relative; display: block; width: 48px; height: 48px; margin: 2px 0; border: 1px solid var(--line); border-radius: var(--radius-xs); overflow: hidden; background: var(--surface-3); }
 .qa-thumb video, .qa-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .qa-thumb-count { position: absolute; right: 2px; bottom: 2px; min-width: 16px; padding: 0 4px; border-radius: 8px; background: rgb(26 28 31 / .72); color: #fff; font-size: 12px; line-height: 16px; text-align: center; }
-.hit-image-tag { margin-left: 8px; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-weight: 500; }
+.hit-image-tag { margin-left: 8px; padding: 1px 6px; border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-weight: 500; font-size: 11px; }
 .hit-image { display: block; margin-top: 8px; }
 .hit-image img { display: block; max-width: 100%; max-height: 240px; border: 1px solid var(--line); border-radius: var(--radius-sm); object-fit: contain; }
+.chunk-drawer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12px; }
+.chunk-drawer-actions { display: flex; align-items: center; gap: 8px; }
+.chunk-drawer-list { display: flex; flex-direction: column; gap: 12px; }
+.chunk-card-item { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.chunk-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.chunk-card-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.chunk-card-ops { display: flex; align-items: center; gap: 4px; flex: none; }
+.chunk-tag-head { margin-left: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(167, 139, 250, 0.16); color: #ddd6fe; }
+.chunk-tag-pc { margin-left: 0; background: rgba(52, 211, 153, 0.16); color: #6ee7b7; }
+.chunk-tag-sem { margin-left: 0; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.chunk-tag-ai { margin-left: 0; background: rgba(139, 92, 246, 0.24); color: #e9d5ff; }
+.chunk-ctx-drawer-tip { margin: 4px 0 6px; padding: 6px 9px; border-radius: 6px; background: rgba(139, 92, 246, 0.12); color: #e9d5ff; font-size: 12px; line-height: 1.5; }
+.chunk-chars { font-size: 11px; font-variant-numeric: tabular-nums; }
+.chunk-card-text { margin: 0; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.chunk-parent-box { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.chunk-parent-btn { padding: 0; border: 0; background: none; color: #34d399; font-size: 11.5px; cursor: pointer; }
+.chunk-parent-btn:hover { text-decoration: underline; }
+.chunk-parent-body { margin: 6px 0 0; padding: 8px 10px; border-radius: 6px; background: rgba(16, 185, 129, 0.08); color: #a7f3d0; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
 
 .hud-slide-right-enter-active, .hud-slide-right-leave-active { transition: opacity 220ms var(--ease), transform 220ms var(--ease); }
 .hud-slide-right-enter-from, .hud-slide-right-leave-to { opacity: 0; transform: translateX(24px); }

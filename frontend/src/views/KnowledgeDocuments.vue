@@ -3,6 +3,7 @@
     <div class="toolbar kb-toolbar">
       <span class="muted kb-hint">TXT、MD、PDF、DOCX、PNG、JPG、WEBP，单个不超过 10 MB</span>
       <span class="spacer" />
+      <el-button :icon="Setting" @click="emit('openStrategy')">分段策略</el-button>
       <el-button :icon="Refresh" @click="retry">重新索引失败文档</el-button>
       <el-upload :show-file-list="false" :accept="accept" :before-upload="upload"><el-button type="primary" :icon="Upload">上传文档</el-button></el-upload>
     </div>
@@ -19,14 +20,14 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CopyDocument, Document, Refresh, Upload } from '@element-plus/icons-vue'
+import { CopyDocument, Document, Refresh, Setting, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api, sanitizeServiceError } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import type { KnowledgeBase, KnowledgeDocument } from '@/types'
 
 const props = defineProps<{ base: KnowledgeBase }>()
-const emit = defineEmits<{ changed: []; inspect: [document: KnowledgeDocument] }>()
+const emit = defineEmits<{ changed: []; inspect: [document: KnowledgeDocument]; openStrategy: [] }>()
 const errorVisible = ref(false), errorTitle = ref('失败原因'), selectedError = ref('')
 const accept = '.txt,.md,.pdf,.docx,.png,.jpg,.jpeg,.webp'
 // 图文向量模型直接理解图片，不必再填说明

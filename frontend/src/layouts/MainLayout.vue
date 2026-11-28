@@ -33,10 +33,13 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-tooltip v-if="connection.lost || reconnecting" :content="connectionTip" placement="top">
-          <span class="mock-flag">{{ connection.usingMock ? '示例数据' : '未连接' }}</span>
+        <el-tooltip v-if="connection.lost || reconnecting" :content="connectionTip" placement="right">
+          <span v-if="collapsed" class="live-pulse is-offline" />
+          <span v-else class="mock-flag">{{ connection.usingMock ? '示例数据' : '未连接' }}</span>
         </el-tooltip>
-        <span v-else class="live-pulse" title="实时事件通道在线" />
+        <el-tooltip v-else content="实时事件通道在线" placement="right">
+          <span class="live-pulse" />
+        </el-tooltip>
       </div>
     </aside>
     <div v-if="mobileOpen" class="sidebar-backdrop" @click="mobileOpen = false" />

@@ -272,6 +272,52 @@ export interface KnowledgeDocument {
   lastError?: string
 }
 
+export type ChunkMode = 'smart' | 'semantic' | 'parent_child' | 'custom'
+
+export interface KnowledgeChunkSettings {
+  mode: ChunkMode
+  chunkSize: number
+  chunkOverlap: number
+  parentSize: number
+  childSize: number
+  childOverlap: number
+  semanticThreshold: number
+  separators: string[]
+  prependTitle: boolean
+  cleanWhitespace: boolean
+  contextualEnrich: boolean
+  contextualProfileId?: string
+}
+
+export interface ChunkPreviewItem {
+  index: number
+  heading: string
+  content: string
+  parentContent?: string
+  parentIndex?: number
+  charCount: number
+  mode: string
+  contextSummary?: string
+}
+
+export interface ChunkPreviewResponse {
+  documentName: string
+  chunkSettings: KnowledgeChunkSettings
+  totalChunks: number
+  parentCount: number
+  avgChars: number
+  minChars: number
+  maxChars: number
+  previewLimited: boolean
+  aiApplied?: {
+    semantic: boolean
+    contextual: boolean
+    enhancedCount?: number
+    note?: string
+  }
+  chunks: ChunkPreviewItem[]
+}
+
 export interface KnowledgeBase {
   id: string
   name: string
@@ -284,6 +330,7 @@ export interface KnowledgeBase {
   status: Status
   model: string
   embeddingProfileId?: string
+  chunkSettings?: KnowledgeChunkSettings
   updatedAt: string
   documentList: KnowledgeDocument[]
   boundConversations?: Array<{ id: string; name: string }>
@@ -295,6 +342,10 @@ export interface KnowledgeSearchHit {
   documentId?: string
   entryId?: string
   content: string
+  heading?: string
+  parentContent?: string
+  mode?: string
+  contextSummary?: string
   score: number
   hasImage?: boolean
 }
@@ -303,6 +354,12 @@ export interface KnowledgeDocumentChunk {
   id: string
   chunkIndex: number
   content: string
+  heading?: string
+  parentContent?: string
+  parentIndex?: number
+  mode?: string
+  contextSummary?: string
+  charCount?: number
   hasImage: boolean
   imageUrl?: string
 }
@@ -394,6 +451,7 @@ export interface KnowledgeMapData {
   description: string
   embeddingProfileId: string
   embeddingModel: string
+  chunkSettings?: KnowledgeChunkSettings
   documentCount: number
   readyDocumentCount: number
   entryCount: number
@@ -420,12 +478,83 @@ export type KnowledgeInspectorSelection =
 
 export type PipelineOutcome = 'replied' | 'handoff' | 'skipped' | 'merged' | 'failed' | 'processing'
 
+export interface HitKnowledgeBase {
+  id: string
+  name: string
+  hits: number
+  sources?: string[]
+}
+
+export interface TopologyBot {
+  id: string
+  name: string
+  enabled: boolean
+  status: string
+  lastEventAt?: string | null
+  conversationCount: number
+  messages24h: number
+  activeCount: number
+}
+
+export interface TopologyConversation {
+  id: string
+  botId: string
+  name: string
+  type: 'group' | 'private' | string
+  enabled: boolean
+  triggerMode: string
+  knowledgeBaseIds: string[]
+  chatProfileId?: string
+  messages24h: number
+  lastActiveAt?: string | null
+}
+
+export interface TopologyKB {
+  id: string
+  name: string
+  documentCount: number
+  entryCount: number
+  chunkCount: number
+  status: string
+}
+
+export interface TopologyModel {
+  id: string
+  name: string
+  model: string
+  provider: string
+  isDefault: boolean
+}
+
+export interface TopologyMemory {
+  subjectCount: number
+  memoryCount: number
+  groupMemoryCount: number
+}
+
+export interface HourlyTrendPoint {
+  hour: string
+  messages: number
+  replied: number
+  avgLatencyMs: number
+}
+
+export interface SystemTopology {
+  bots: TopologyBot[]
+  conversations: TopologyConversation[]
+  knowledgeBases: TopologyKB[]
+  models: TopologyModel[]
+  memory: TopologyMemory
+}
+
 export interface PipelineRow {
   timeline?: MessageTimeline
   id: string
   time: string
   bot: string
+  botId?: string
   conversation?: string
+  conversationId?: string
   content?: string
   eventType?: string
   eventMs: number
@@ -434,6 +563,9 @@ export interface PipelineRow {
   contextStatus?: Status
   retrieval: { status: Status; ms: number; hit: string }
   model: { status: Status; ms?: number; name?: string }
+  modelProfileId?: string
+  knowledgeBaseIds?: string[]
+  hitKnowledgeBases?: HitKnowledgeBase[]
   delivery: { status: Status; ms?: number }
   totalMs: number
   sender?: string
@@ -468,12 +600,21 @@ export interface AlertItem {
 export interface ActiveTask {
   id: string
   bot: string
+  botId?: string
   conversation: string
+  conversationId?: string
+  conversationType?: 'group' | 'private' | string
   sender: string
   question: string
   stage: string
   elapsedMs?: number | null
+  time?: string
   mentionNames?: Record<string, string>
+  timeline?: MessageTimeline
+  knowledgeBaseIds?: string[]
+  hitKnowledgeBases?: HitKnowledgeBase[]
+  modelProfileId?: string
+  modelName?: string
 }
 
 export interface SystemOverview {
@@ -490,6 +631,8 @@ export interface SystemOverview {
   stageAverages: TimingStage[]
   knowledge: { entries: number | null; progress: number; total: number; completed: number; indexing: number; failed: number; pending: number; queues: Array<{ name: string; progress: number; eta: string }> }
   queues: { inbox: number; outbox: number; knowledge: number; failed: number }
+  topology?: SystemTopology
+  hourlyTrend?: HourlyTrendPoint[]
 }
 
 export interface SystemSettings {
