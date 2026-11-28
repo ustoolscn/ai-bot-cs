@@ -32,6 +32,8 @@ type overviewPipeline struct {
 	Retrieval         map[string]any  `json:"retrieval"`
 	Model             map[string]any  `json:"model"`
 	ModelProfileID    string          `json:"modelProfileId"`
+	ServiceID         string          `json:"serviceId"`
+	ServiceName       string          `json:"serviceName"`
 	KnowledgeBaseIDs  json.RawMessage `json:"knowledgeBaseIds"`
 	HitKnowledgeBases json.RawMessage `json:"hitKnowledgeBases"`
 	Delivery          map[string]any  `json:"delivery"`
@@ -162,8 +164,10 @@ func (a *App) overview(c *gin.Context) {
   ELSE coalesce((SELECT label FROM message_stages WHERE message_id=m.id ORDER BY id DESC LIMIT 1),'接单检查')
  END AS stage,
  message_timeline(m) AS timeline,
- `+conversationKBArraySQL+` AS "knowledgeBaseIds",
- `+hitKnowledgeBasesSQL+` AS "hitKnowledgeBases",
+ ` + conversationKBArraySQL + ` AS "knowledgeBaseIds",
+ ` + hitKnowledgeBasesSQL + ` AS "hitKnowledgeBases",
+ coalesce(c.service_id::text, '') AS "serviceId",
+ coalesce(svc.name, '') AS "serviceName",
  coalesce(mp.id::text, cfg.chat_profile_id::text, $1) AS "modelProfileId",
  coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(cmp.name,''), nullif(cmp.model,''), $2) AS "modelName"
  FROM inbox_tasks t JOIN messages m ON m.id=t.message_id JOIN conversations c ON c.id=m.conversation_id JOIN bots b ON b.id=m.bot_id
@@ -215,7 +219,7 @@ func (a *App) overview(c *gin.Context) {
 	pipelines := a.overviewPipelines(c, defaultChatID)
 	alerts := a.overviewAlerts(c)
 	knowledgeQueues := a.overviewKnowledgeQueues(c)
-	topology := a.overviewTopology(c, defaultChatID)
+	topology := a.overviewTopology(c, defaultChatID, defaultChatName)
 	hourlyTrend := a.overviewHourlyTrend(c)
 
 	ok(c, gin.H{
@@ -247,6 +251,8 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
 		       COALESCE(t.status,'skipped'),COALESCE(ar.status,'pending'),
 		       COALESCE(mc.latency_ms,0),COALESCE(mp.name,mp.model,''),COALESCE(mc.error,''),
 		       COALESCE(mp.id::text, cfg.chat_profile_id::text, $1),
+		       COALESCE(c.service_id::text, ''),
+		       COALESCE(svc.name, ''),
 		       `+conversationKBArraySQL+`,
 		       `+hitKnowledgeBasesSQL+`,
 		       COALESCE(ot.status,'pending'),
@@ -284,7 +290,7 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
 		var p overviewPipeline
 		var contextMS, retrievalMS, hits, modelMS, deliveryMS int64
 		var taskStatus, runStatus, modelName, modelError, deliveryStatus string
-		if err := rows.Scan(&p.Outcome, &p.TicketNumber, &p.Error, &p.Sender, &p.SenderID, &p.MentionNames, &p.Timeline, &p.ID, &p.Time, &p.Bot, &p.BotID, &p.Conversation, &p.ConversationID, &p.Content, &p.EventType, &p.EventMS, &contextMS, &retrievalMS, &hits, &taskStatus, &runStatus, &modelMS, &modelName, &modelError, &p.ModelProfileID, &p.KnowledgeBaseIDs, &p.HitKnowledgeBases, &deliveryStatus, &deliveryMS, &p.TotalMS); err != nil {
+		if err := rows.Scan(&p.Outcome, &p.TicketNumber, &p.Error, &p.Sender, &p.SenderID, &p.MentionNames, &p.Timeline, &p.ID, &p.Time, &p.Bot, &p.BotID, &p.Conversation, &p.ConversationID, &p.Content, &p.EventType, &p.EventMS, &contextMS, &retrievalMS, &hits, &taskStatus, &runStatus, &modelMS, &modelName, &modelError, &p.ModelProfileID, &p.ServiceID, &p.ServiceName, &p.KnowledgeBaseIDs, &p.HitKnowledgeBases, &deliveryStatus, &deliveryMS, &p.TotalMS); err != nil {
 			a.log.Warn("scan overview pipeline", "error", err)
 			continue
 		}
@@ -326,21 +332,43 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
 	return out
 }
 
-func (a *App) overviewTopology(ctx context.Context, defaultChatID string) map[string]any {
+func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatName string) map[string]any {
 	bots := []map[string]any{}
 	if rs, err := a.db.Query(ctx, `SELECT b.id::text, b.name, b.enabled, b.status, b.last_event_at AS "lastEventAt",
+		coalesce(nullif(dmp.name,''), nullif(dmp.model,''), $1) AS "defaultModelName",
 		(SELECT count(*) FROM conversations c WHERE c.bot_id=b.id AND NOT c.bot_removed) AS "conversationCount",
 		(SELECT count(*) FROM messages m WHERE m.bot_id=b.id AND m.created_at>now()-interval '24 hours' AND m.event_type<>'PROCESSING_ACK') AS "messages24h",
 		(SELECT count(*) FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.bot_id=b.id AND t.status='processing') AS "activeCount"
-		FROM bots b ORDER BY b.created_at ASC, b.name ASC`); err == nil {
+		FROM bots b
+		LEFT JOIN model_profiles dmp ON dmp.id = b.default_chat_profile_id
+		ORDER BY b.created_at ASC, b.name ASC`, defaultChatName); err == nil {
 		if items, e := rowsJSON(rs); e == nil {
 			bots = items
 		}
 	}
 
+	services := []map[string]any{}
+	if rs, err := a.db.Query(ctx, `SELECT
+		s.id::text,
+		s.bot_id::text AS "botId",
+		s.name,
+		coalesce(s.chat_profile_id::text, b.default_chat_profile_id::text, $1) AS "chatProfileId",
+		coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(dmp.name,''), nullif(dmp.model,''), $2) AS "modelName",
+		coalesce(NULLIF(s.settings->'knowledgeBaseIds', 'null'::jsonb), '[]'::jsonb) AS "knowledgeBaseIds",
+		(SELECT count(*) FROM conversations c WHERE c.service_id = s.id AND NOT c.bot_removed) AS "conversationCount"
+		FROM bot_services s
+		JOIN bots b ON b.id = s.bot_id
+		LEFT JOIN model_profiles mp ON mp.id = s.chat_profile_id
+		LEFT JOIN model_profiles dmp ON dmp.id = b.default_chat_profile_id
+		ORDER BY b.created_at ASC, s.name ASC, s.id ASC`, defaultChatID, defaultChatName); err == nil {
+		if items, e := rowsJSON(rs); e == nil {
+			services = items
+		}
+	}
+
 	conversations := []map[string]any{}
 	if rs, err := a.db.Query(ctx, `WITH ranked AS (
-		SELECT c.id, c.bot_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
+		SELECT c.id, c.bot_id, c.service_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
 			`+conversationKBArraySQL+` AS kb_ids,
 			coalesce(nullif(cfg.chat_profile_id::text, ''), $1) AS chat_profile_id,
 			coalesce(ms.cnt, 0) AS messages24h,
@@ -357,7 +385,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID string) map[st
 		) ms ON true
 		WHERE NOT c.bot_removed
 	)
-	SELECT id::text, bot_id::text AS "botId", name, type, enabled, trigger_mode AS "triggerMode",
+	SELECT id::text, bot_id::text AS "botId", coalesce(service_id::text, '') AS "serviceId", name, type, enabled, trigger_mode AS "triggerMode",
 		kb_ids AS "knowledgeBaseIds", chat_profile_id AS "chatProfileId", messages24h, last_active_at AS "lastActiveAt"
 	FROM ranked
 	WHERE rn <= 5 OR is_active
@@ -399,6 +427,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID string) map[st
 
 	return map[string]any{
 		"bots":           bots,
+		"services":       services,
 		"conversations":  conversations,
 		"knowledgeBases": knowledgeBases,
 		"models":         models,

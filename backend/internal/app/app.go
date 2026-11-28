@@ -139,6 +139,7 @@ func (a *App) Router() http.Handler {
 	auth.PUT("/conversations/:id", a.updateConversation)
 	auth.GET("/messages", a.listMessages)
 	auth.GET("/messages/:id", a.getMessage)
+	auth.DELETE("/messages/:id", a.deleteMessage)
 	auth.GET("/messages/:id/attachments/:index", a.getMessageAttachment)
 	auth.GET("/knowledge-bases", a.listKBs)
 	auth.POST("/knowledge-bases", a.createKB)
@@ -385,7 +386,21 @@ func queryList(c *gin.Context, a *App, sql string, args ...any) {
 }
 
 func (a *App) listBots(c *gin.Context) {
-	queryList(c, a, `SELECT coalesce((SELECT value->>'publicBaseUrl' FROM system_settings WHERE key='runtime_defaults'),'') || '/callbacks/qq/' || id::text AS "callbackUrl", id::text,name,channel,app_id AS "appId",enabled,status,last_event_at AS "lastEventAt",created_at AS "createdAt",app_secret_enc<>'' AS "hasSecret" FROM bots ORDER BY created_at DESC`)
+	queryList(c, a, `SELECT
+		coalesce((SELECT value->>'publicBaseUrl' FROM system_settings WHERE key='runtime_defaults'),'') || '/callbacks/qq/' || b.id::text AS "callbackUrl",
+		b.id::text,
+		b.name,
+		b.channel,
+		b.app_id AS "appId",
+		b.enabled,
+		b.status,
+		b.last_event_at AS "lastEventAt",
+		b.created_at AS "createdAt",
+		b.app_secret_enc<>'' AS "hasSecret",
+		COALESCE((SELECT jsonb_agg(jsonb_build_object('id', s.id::text, 'name', s.name) ORDER BY s.name, s.id) FROM bot_services s WHERE s.bot_id = b.id), '[]'::jsonb) AS services,
+		(SELECT count(*)::int FROM conversations c WHERE c.bot_id = b.id AND c.human_operator) AS "operatorCount"
+	FROM bots b
+	ORDER BY b.created_at DESC`)
 }
 func (a *App) saveBot(c *gin.Context) {
 	var in struct {
@@ -880,6 +895,17 @@ func (a *App) listMessages(c *gin.Context) {
 	if v, _ := strconv.Atoi(c.DefaultQuery("limit", "50")); v > 0 && v <= 200 {
 		limit = v
 	}
+	statusFilter := strings.TrimSpace(c.Query("status"))
+	where := `(t.id IS NOT NULL OR EXISTS(SELECT FROM group_reviews WHERE message_id=m.id))`
+	if statusFilter == "failed" {
+		where = `(` + where + `) AND (
+			t.status='failed'
+			OR ar.status='failed'
+			OR ot.status='failed'
+			OR (ot.status='expired' AND COALESCE(ot.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))
+			OR m.status='failed'
+		)`
+	}
 	query := `SELECT message_mention_names(m,` + messageMentionText + `) AS "mentionNames",` + messageSenderColumns + `,m.id::text,m.content AS question,m.parts,m.sender_name AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",
 		m.platform_message_id AS "platformMessageId",c.name AS "conversationName",b.name AS "botName",
 		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",` + handoffStatusColumns + `, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
@@ -901,7 +927,7 @@ func (a *App) listMessages(c *gin.Context) {
 	LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
 	LEFT JOIN LATERAL (SELECT * FROM messages WHERE conversation_id=m.conversation_id AND direction='outbound' AND event_type<>'PROCESSING_ACK' AND status<>'merged' AND reply_to_message_id=m.platform_message_id ORDER BY created_at ASC LIMIT 1) om ON true
 	LEFT JOIN outbox_tasks ot ON ot.message_id=om.id
-	WHERE t.id IS NOT NULL OR EXISTS(SELECT FROM group_reviews WHERE message_id=m.id)
+	WHERE ` + where + `
  ORDER BY m.event_at DESC LIMIT $1`
 	rows, err := a.db.Query(c, query, limit)
 	if err != nil {
@@ -974,6 +1000,48 @@ func (a *App) getMessage(c *gin.Context) {
 	_ = a.db.QueryRow(c, `SELECT COALESCE(cm.is_staff,false) FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.id=$1`, c.Param("id")).Scan(&senderStaff)
 	msg["senderIsStaff"] = senderStaff
 	ok(c, msg)
+}
+
+func (a *App) deleteMessage(c *gin.Context) {
+	id := c.Param("id")
+	if parseUUID(id) != nil {
+		fail(c, 400, "invalid_id", "消息编号无效")
+		return
+	}
+	tx, err := a.db.Begin(c)
+	if err != nil {
+		fail(c, 500, "database_error", "删除消息失败")
+		return
+	}
+	defer tx.Rollback(c)
+
+	var convID, platformMsgID, direction string
+	err = tx.QueryRow(c, `SELECT conversation_id::text, COALESCE(platform_message_id, ''), direction FROM messages WHERE id=$1`, id).Scan(&convID, &platformMsgID, &direction)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(c, 404, "not_found", "消息不存在")
+		return
+	}
+	if err != nil {
+		fail(c, 500, "database_error", "删除消息失败")
+		return
+	}
+
+	if direction == "inbound" && platformMsgID != "" {
+		if _, err = tx.Exec(c, `DELETE FROM messages WHERE conversation_id=$1 AND direction='outbound' AND reply_to_message_id=$2`, convID, platformMsgID); err != nil {
+			fail(c, 500, "database_error", "清理关联回复失败")
+			return
+		}
+	}
+	if _, err = tx.Exec(c, `DELETE FROM messages WHERE id=$1`, id); err != nil {
+		fail(c, 500, "database_error", "删除消息失败")
+		return
+	}
+	if err = tx.Commit(c); err != nil {
+		fail(c, 500, "database_error", "删除消息失败")
+		return
+	}
+	a.events.publish("messages")
+	ok(c, gin.H{"deleted": true})
 }
 
 func (a *App) listKBs(c *gin.Context) {

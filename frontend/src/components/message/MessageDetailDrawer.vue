@@ -6,6 +6,7 @@
           <StatusBadge v-bind="messageVerdict(selected)" />
           <strong>{{ selected.sender }}</strong>
           <span class="md-where">{{ selected.conversationName }} · {{ selected.botName }}</span>
+          <el-button v-if="!selected.handoffStatus && selected.status === 'failed'" class="md-block-btn" link type="danger" :loading="deletingMsg" @click="deleteFailedMessage">删除记录</el-button>
           <Transition name="md-swap" mode="out-in">
             <span v-if="senderBlocked" key="blocked" class="md-block-state"><span class="pill bad">已拉黑</span><el-button link type="primary" :loading="unblocking" @click="unblockSender">解除</el-button></span>
             <el-button v-else-if="canBlock" key="block" class="md-block-btn" link type="danger" @click="blockDialog = true">拉黑发送者</el-button>
@@ -156,11 +157,35 @@ const traceSteps = computed(() => {
 // 在消息里直接拉黑发送者：先看他说了什么，再决定要不要拉黑。
 const blockDialog = ref(false)
 const unblocking = ref(false)
+const deletingMsg = ref(false)
 const senderBlocked = computed(() => Boolean(selected.value?.senderBlockedIds?.length))
 const canBlock = computed(() => {
   const m = selected.value
   return Boolean(m?.senderId && m.botId && m.conversationId)
 })
+async function deleteFailedMessage() {
+  const m = selected.value
+  if (!m) return
+  try {
+    await ElMessageBox.confirm('确认手动删除这条失败消息记录吗？删除后不可恢复。', '删除失败消息', {
+      confirmButtonText: '删除记录',
+      cancelButtonText: '取消',
+      type: 'warning',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch { return }
+  deletingMsg.value = true
+  try {
+    await api.messages.remove(m.id)
+    ElMessage.success('已删除该失败消息记录')
+    emit('update:modelValue', false)
+    emit('changed')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
+  } finally {
+    deletingMsg.value = false
+  }
+}
 async function refreshSelected() {
   const id = selected.value?.id
   if (!id) return

@@ -25,6 +25,7 @@
       <el-input v-model="search" placeholder="搜索问题、回复、发送者或消息 ID" :prefix-icon="Search" clearable />
       <el-segmented v-model="status" :options="[{ label: '全部', value: 'all' }, { label: '成功', value: 'success' }, { label: '转人工', value: 'handoff' }, { label: '无需回复', value: 'skipped' }, { label: '已合并', value: 'merged' }, { label: '失败', value: 'failed' }]" />
       <span class="spacer" />
+      <span v-if="status === 'failed'" class="failed-keep-hint">失败记录不会自动清理，可手动删除</span>
       <span class="muted">{{ filtered.length }} 条</span>
     </div>
     <section class="table-panel">
@@ -41,6 +42,18 @@
         <el-table-column label="知识命中" width="84" align="right"><template #default="{ row }"><span class="num">{{ row.knowledgeHits }}</span></template></el-table-column>
         <el-table-column label="耗时" width="80" align="right"><template #default="{ row }"><span class="num">{{ formatDuration(row.latency) }}</span></template></el-table-column>
         <el-table-column label="结论" width="132"><template #default="{ row }"><StatusBadge v-bind="messageVerdict(row)" /></template></el-table-column>
+        <el-table-column label="操作" width="76" align="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="isFailedMessage(row)"
+              link
+              type="danger"
+              size="small"
+              :loading="deletingId === row.id"
+              @click.stop="removeMessage(row)"
+            >删除</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </section>
 
@@ -50,17 +63,16 @@
 
 <script setup lang="ts">
 import { useAdminEvents } from '@/composables/useAdminEvents'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { formatMentions as mentions } from '@/utils/mentions'
 import { Download, Refresh, Search } from '@element-plus/icons-vue'
 import EmptyState from '@/components/EmptyState.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import MessageDetailDrawer from '@/components/message/MessageDetailDrawer.vue'
 import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
-import { animateStagger } from '@/utils/motion'
 import type { MessageRecord } from '@/types'
 import { formatDuration, messageVerdict, statusText } from '@/utils/format'
 
@@ -75,8 +87,13 @@ const drawer = ref(false)
 const selectedId = ref('')
 const selectedRow = computed(() => messages.value.find(m => m.id === selectedId.value))
 const loading = ref(false)
+const deletingId = ref('')
 const loadError = ref('')
 const filtered = computed(() => messages.value.filter(m => (!search.value || `${mentions(m.question, m.mentionNames)}${m.answer}${m.sender}${m.traceId}`.includes(search.value)) && (status.value === 'all' || (status.value === 'handoff' ? Boolean(m.handoffStatus) : !m.handoffStatus && m.status === status.value))))
+
+function isFailedMessage(row: MessageRecord) {
+  return !row.handoffStatus && row.status === 'failed'
+}
 
 // 从概览/告警跳来：?id= 直接打开那条消息的详情，?status= 预设筛选
 const route = useRoute()
@@ -91,24 +108,54 @@ function applyQuery() {
 function openById(id: string) { selectedId.value = id; drawer.value = true }
 function open(row: MessageRecord) { openById(row.id) }
 watch(() => [route.query.id, route.query.status], applyQuery)
+watch(status, (next, prev) => {
+  if ((next === 'failed') !== (prev === 'failed')) {
+    void load(true)
+  }
+})
 watch(drawer, visible => { if (!visible && route.query.id) router.replace({ query: { ...route.query, id: undefined } }) })
-onMounted(async () => { await load(); applyQuery(); nextTick(() => animateStagger(pageRef.value)) })
+onMounted(async () => { applyQuery(); await load() })
 async function load(background: unknown = false) {
   if (background !== true) loading.value = true
   loadError.value = ''
   try {
-    const result = await api.messages.list()
+    const result = status.value === 'failed'
+      ? await api.messages.list({ status: 'failed', limit: 200 })
+      : await api.messages.list()
     messages.value = Array.isArray(result) ? result : []
   } catch (error) {
     messages.value = []
     loadError.value = error instanceof Error ? error.message : '请稍后重试。'
   } finally { loading.value = false }
 }
+async function removeMessage(row: MessageRecord) {
+  try {
+    await ElMessageBox.confirm('确认手动删除这条失败消息记录及其关联的回复与阶段日志吗？删除后不可恢复。', '删除失败消息', {
+      confirmButtonText: '删除记录',
+      cancelButtonText: '取消',
+      type: 'warning',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch { return }
+  deletingId.value = row.id
+  try {
+    await api.messages.remove(row.id)
+    if (selectedId.value === row.id) drawer.value = false
+    messages.value = messages.value.filter(m => m.id !== row.id)
+    ElMessage.success('已删除该失败消息记录')
+    await load(true)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '删除失败')
+  } finally {
+    deletingId.value = ''
+  }
+}
 function exportRows() { const csv = ['时间,机器人,会话,问题,结论,Token', ...filtered.value.map(m => `"${m.time}","${m.botName}","${m.conversationName}","${m.question.replaceAll('"','""')}","${messageVerdict(m).text || statusText(m.status)}","${m.tokens}"`)].join('\n'); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'})); a.download='messages.csv'; a.click(); URL.revokeObjectURL(a.href); ElMessage.success('消息记录已导出') }
 useAdminEvents(['messages','message_retractions','agent_runs','model_calls','tool_calls','outbox_tasks','inbox_tasks','message_stages','group_reviews','blocked_users'], () => load(true))
 </script>
 
 <style scoped>
+.failed-keep-hint { font-size: 12px; color: var(--warning); }
 .sender-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sender-blocked { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
 </style>

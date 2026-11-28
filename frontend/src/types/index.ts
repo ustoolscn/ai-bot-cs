@@ -12,6 +12,8 @@ export interface Bot {
   callbackPath: string
   callbackUrl: string
   lastEventAt: string
+  services?: Array<{ id: string; name: string }>
+  operatorCount?: number
 }
 
 export type ModelProviderId = 'compatible' | 'deepseek' | 'zhipu' | 'typesafe' | 'google'
@@ -491,14 +493,26 @@ export interface TopologyBot {
   enabled: boolean
   status: string
   lastEventAt?: string | null
+  defaultModelName?: string
   conversationCount: number
   messages24h: number
   activeCount: number
 }
 
+export interface TopologyService {
+  id: string
+  botId: string
+  name: string
+  chatProfileId?: string
+  modelName?: string
+  knowledgeBaseIds?: string[]
+  conversationCount?: number
+}
+
 export interface TopologyConversation {
   id: string
   botId: string
+  serviceId?: string
   name: string
   type: 'group' | 'private' | string
   enabled: boolean
@@ -541,6 +555,7 @@ export interface HourlyTrendPoint {
 
 export interface SystemTopology {
   bots: TopologyBot[]
+  services?: TopologyService[]
   conversations: TopologyConversation[]
   knowledgeBases: TopologyKB[]
   models: TopologyModel[]
@@ -564,6 +579,8 @@ export interface PipelineRow {
   retrieval: { status: Status; ms: number; hit: string }
   model: { status: Status; ms?: number; name?: string }
   modelProfileId?: string
+  serviceId?: string
+  serviceName?: string
   knowledgeBaseIds?: string[]
   hitKnowledgeBases?: HitKnowledgeBase[]
   delivery: { status: Status; ms?: number }
@@ -615,6 +632,8 @@ export interface ActiveTask {
   hitKnowledgeBases?: HitKnowledgeBase[]
   modelProfileId?: string
   modelName?: string
+  serviceId?: string
+  serviceName?: string
 }
 
 export interface SystemOverview {

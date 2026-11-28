@@ -137,7 +137,7 @@
             <el-table row-key="id" max-height="260" v-loading="memoriesLoading" :data="memories" size="small" @selection-change="(rows: {id:string}[]) => selectRows(rows)">
               <template #empty><EmptyState compact mood="sleepy" title="还没有记忆条目" description="多聊几轮后会自动记下事实与偏好。" /></template>
               <el-table-column type="selection" reserve-selection width="36" />
-              <el-table-column label="记忆内容" min-width="170">
+              <el-table-column label="记忆内容" min-width="140">
                 <template #default="{ row }">
                   <div class="mem-cell">
                     <span v-if="row.pinned" class="pill busy pinned">常驻</span>
@@ -149,7 +149,7 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="84" fixed="right">
+              <el-table-column label="操作" width="76">
                 <template #default="{ row }">
                   <el-button link type="primary" size="small" @click="editMemory(row)">编辑</el-button>
                   <el-button link type="danger" size="small" @click="removeMemory(row)">删</el-button>
@@ -977,7 +977,7 @@ useAdminEvents(['memory_subjects', 'user_identity_links', 'user_memories', 'grou
 .inspector-title strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inspector-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .inspector-actions .el-button + .el-button { margin-left: 0; }
-.inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+.inspector-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
 .inspector-mem-box { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; background: rgba(12, 20, 38, 0.6); }
 .mem-head-right { display: flex; align-items: center; gap: 6px; }
 
@@ -1049,9 +1049,9 @@ useAdminEvents(['memory_subjects', 'user_identity_links', 'user_memories', 'grou
 .stage-pill.stage-familiar { background: var(--success-light); color: var(--success); }
 .stage-pill.stage-close_friend { background: var(--warning-light); color: var(--warning); }
 
-.subject-detail { display: grid; grid-template-rows: minmax(250px, auto) minmax(220px, 1fr); gap: 14px; min-height: 0; }
+.subject-detail { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .empty-detail { display: flex; align-items: center; justify-content: center; }
-.profile-panel { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; min-height: 0; }
+.profile-panel { flex: none; display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
 .detail-head { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
 .detail-head h2 { margin: 0; font-size: 17px; }
 .head-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--muted); }
@@ -1069,13 +1069,13 @@ useAdminEvents(['memory_subjects', 'user_identity_links', 'user_memories', 'grou
 .unlink-btn { border: 0; background: none; color: var(--danger); cursor: pointer; font-size: 11px; padding: 0 2px; }
 
 .profile-tabs-bar { display: flex; align-items: center; gap: 10px; }
-.profile-scroll { max-height: 240px; overflow-y: auto; padding-right: 4px; }
+.profile-scroll { min-width: 0; }
 .profile-text { display: flex; flex-direction: column; gap: 8px; }
 .token-meter { position: relative; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
 .token-meter i { position: absolute; inset: 0; background: var(--primary); transform-origin: left; transition: transform .4s var(--ease); }
 .token-meter.over i { background: var(--danger); }
 
-.table-panel { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
+.table-panel { display: flex; flex-direction: column; min-height: 300px; flex: 1; padding: 0; overflow: hidden; }
 .table-panel > .el-table { flex: 1; min-height: 0; }
 .mem-table-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 8px; }
 .mem-cell { display: flex; flex-direction: column; gap: 4px; }

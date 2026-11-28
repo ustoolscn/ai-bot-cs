@@ -6,7 +6,7 @@ import type { ActiveTask, AlertItem, Bot, ChunkPreviewResponse, Conversation, Kn
 import { createEmptyOverview } from '@/utils/overview'
 import { rememberMentionNames } from '@/utils/mentions'
 
-type BackendBot = { id: string; name: string; appId: string; enabled: boolean; status: string; lastEventAt?: string; hasSecret: boolean; callbackUrl?: string }
+type BackendBot = { id: string; name: string; appId: string; enabled: boolean; status: string; lastEventAt?: string; hasSecret: boolean; callbackUrl?: string; services?: Array<{ id: string; name: string }>; operatorCount?: number }
 type BackendModel = { id: string; name: string; kind: ModelKind; baseUrl: string; model: string; dimension?: number; enabled: boolean; isDefault: boolean; hasApiKey: boolean; provider?: ModelProviderId; webSearchMode?: WebSearchMode; reasoningEffort?: 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high'; extraBody?: Record<string, unknown>; inputPricePerMillion?: number | null; outputPricePerMillion?: number | null; cacheReadPricePerMillion?: number | null; cacheWritePricePerMillion?: number | null; pricePerImage?: number | null; proxyId?: string | null }
 type BackendConversation = { avatar?: string; lastMessage?: ChatPreview | null; imageDailyLimit?: number | null; id: string; botId: string; serviceId?: string; channel: string; platformId: string; type: 'group' | 'private'; name: string; enabled: boolean; triggerMode: 'mention_only' | 'always' | 'smart'; contextLimit: number; systemPrompt: string; chatProfileId?: string; botName: string; updatedAt?: string; messageCount?: number | string; memberCount?: number | string; hasFullMessageEvents?: boolean; knowledgeBaseIds?: string[] }
 type BackendMessagePart = { waveUrl?:string; transcript?:string; type: string; text?: string; filename?: string; contentType?: string; sizeBytes?: number; width?: number; height?: number; previewUrl?: string; url?: string }
@@ -31,7 +31,7 @@ export const defaultChunkSettings = (): KnowledgeChunkSettings => ({
 })
 type BackendKnowledgeDocument = { id: string; name: string; status: string; sizeBytes: number; chunkCount?: number | string; imageCount?: number | string; lastError?: string; createdAt?: string; updatedAt?: string }
 type BackendKnowledgeDetail = BackendKnowledgeBase & { documents: BackendKnowledgeDocument[]; boundConversations?: Array<{ id: string; name: string }>; boundAgents?: Array<{ id: string; name: string }> }
-type BackendPipeline = { sender?: string; senderId?: string; mentionNames?: Record<string, string>; timeline?: MessageTimeline; id: string; time: string; bot: string; botId?: string; conversation: string; conversationId?: string; content: string; eventType?: string; eventMs: number; contextMs: number; contextLabel?: string; contextStatus?: Status; retrieval: { status: Status; ms: number; hit: string }; model: { status: Status; ms?: number; name?: string }; modelProfileId?: string; knowledgeBaseIds?: string[]; hitKnowledgeBases?: SystemOverview['pipelines'][number]['hitKnowledgeBases']; delivery: { status: Status; ms?: number }; totalMs: number }
+type BackendPipeline = { sender?: string; senderId?: string; mentionNames?: Record<string, string>; timeline?: MessageTimeline; id: string; time: string; bot: string; botId?: string; conversation: string; conversationId?: string; content: string; eventType?: string; eventMs: number; contextMs: number; contextLabel?: string; contextStatus?: Status; retrieval: { status: Status; ms: number; hit: string }; model: { status: Status; ms?: number; name?: string }; modelProfileId?: string; serviceId?: string; serviceName?: string; knowledgeBaseIds?: string[]; hitKnowledgeBases?: SystemOverview['pipelines'][number]['hitKnowledgeBases']; delivery: { status: Status; ms?: number }; totalMs: number }
 type BackendAlert = AlertItem
 type BackendOverview = { bots: number; conversations: number; messages24h: number; totalEvents?: number; triggered?: number; successful?: number; failedHandled?: number; repliedCount?: number; triggeredConversations?: number; averageLatencyMs?: number; slowCalls?: number; modelCalls?: number; sentDeliveries?: number; totalDeliveries?: number; pendingTasks: number; pendingInbox?: number; pendingOutbox?: number; pendingDocuments?: number; processingDocuments?: number; failedTasks?: number; readyDocuments: number; failedDocuments?: number; totalDocuments?: number; pipelines?: BackendPipeline[]; alerts?: BackendAlert[]; knowledgeQueues?: Array<{ id: string; name: string; progress: number; eta: string }>; activeTasks?: ActiveTask[]; queuedTasks?: number; processingTasks?: number; knowledge?: { documentCount: number; entryCount: number; indexedCount: number; indexedRatio: number }; stageAverages?: Array<{ label: string; averageMs: number; samples: number; startOffsetMs?: number }>; topology?: SystemOverview['topology']; hourlyTrend?: SystemOverview['hourlyTrend']; version: string }
 
@@ -67,7 +67,7 @@ async function loadOrMock<T>(loader: () => Promise<T>, fallback: T): Promise<T> 
 }
 
 function mapBot(item: BackendBot): Bot {
-  return { id: item.id, name: item.name, appId: item.appId, enabled: item.enabled, status: asStatus(item.status, item.enabled), callbackPath: `/callbacks/qq/${item.id}`, callbackUrl: item.callbackUrl || `/callbacks/qq/${item.id}`, lastEventAt: dateText(item.lastEventAt) }
+  return { id: item.id, name: item.name, appId: item.appId, enabled: item.enabled, status: asStatus(item.status, item.enabled), callbackPath: `/callbacks/qq/${item.id}`, callbackUrl: item.callbackUrl || `/callbacks/qq/${item.id}`, lastEventAt: dateText(item.lastEventAt), services: Array.isArray(item.services) ? item.services : [], operatorCount: Number(item.operatorCount || 0) }
 }
 function mapModel(item: BackendModel): ModelProfile {
   return { id: item.id, name: item.name, kind: item.kind, provider: item.provider || 'compatible', model: item.model, baseUrl: item.baseUrl, maskedKey: item.hasApiKey ? '••••••••••••' : '未配置', status: item.enabled ? 'online' : 'offline', latency: 0, dimension: item.dimension, webSearchMode: item.webSearchMode || 'disabled', reasoningEffort: item.reasoningEffort || 'default', extraBody: item.extraBody || {}, inputPricePerMillion: item.inputPricePerMillion ?? null, outputPricePerMillion: item.outputPricePerMillion ?? null, cacheReadPricePerMillion: item.cacheReadPricePerMillion ?? null, cacheWritePricePerMillion: item.cacheWritePricePerMillion ?? null, pricePerImage: item.pricePerImage ?? null, proxyId: item.proxyId || null }
@@ -170,6 +170,7 @@ export const api = {
     if (raw.topology) {
       view.topology = {
         bots: raw.topology.bots || [],
+        services: raw.topology.services || [],
         conversations: raw.topology.conversations || [],
         knowledgeBases: raw.topology.knowledgeBases || [],
         models: raw.topology.models || [],
@@ -206,6 +207,8 @@ export const api = {
               hitKnowledgeBases: row.hitKnowledgeBases,
               modelProfileId: row.modelProfileId,
               modelName: row.model?.name,
+              serviceId: row.serviceId,
+              serviceName: row.serviceName,
             }
           })
     return view
@@ -242,8 +245,9 @@ export const api = {
     save: (id: string, data: Partial<Conversation>) => request<{ id: string }>({ method: 'PUT', url: `/conversations/${id}`, data: { name: data.name, enabled: data.triggerMode !== 'disabled', triggerMode: data.triggerMode === 'disabled' ? 'mention_only' : data.triggerMode, contextLimit: data.contextLimit, serviceId: data.serviceId, systemPrompt: data.systemPrompt || '', chatProfileId: data.chatProfileId || '', knowledgeBaseIds: data.knowledgeBaseIds || [], imageDailyLimit: data.imageDailyLimit === undefined ? undefined : data.imageDailyLimit } }, { id }),
   },
   messages: {
-    list: () => loadOrMock(async () => (await request<BackendMessage[]>({ url: '/messages' })).map(mapMessage), mockMessages),
+    list: (params?: { status?: string; limit?: number }) => loadOrMock(async () => (await request<BackendMessage[]>({ url: '/messages', params })).map(mapMessage), mockMessages),
     detail: (id: string) => loadOrMock(async () => mapMessage(await request<BackendMessage>({ url: `/messages/${id}` })), mockMessages.find(m => m.id === id) || { ...mockMessages[0], id }),
+    remove: (id: string) => request<{ deleted: boolean }>({ method: 'DELETE', url: `/messages/${id}` }),
   },
   knowledge: {
     list: () => loadOrMock(async () => (await request<BackendKnowledgeBase[]>({ url: '/knowledge-bases' })).map((item) => mapKnowledgeBase(item)), mockKnowledgeBases),

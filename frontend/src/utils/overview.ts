@@ -24,6 +24,7 @@ export function createEmptyOverview(): SystemOverview {
     queues: { inbox: 0, outbox: 0, knowledge: 0, failed: 0 },
     topology: {
       bots: [],
+      services: [],
       conversations: [],
       knowledgeBases: [],
       models: [],

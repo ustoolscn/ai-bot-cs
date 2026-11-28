@@ -7,7 +7,7 @@
           <LiveDot :active="busy || activeReplay" :tone="busy || activeReplay ? 'primary' : 'success'" />
           <strong>{{ greeting }}，{{ auth.username || '管理员' }}</strong>
           <em class="tele-state" :class="{ busy, replay: activeReplay }">
-            {{ busy ? `LIVE · ${overview.active.length} 并发` : activeReplay ? '轨迹回放' : 'STANDBY' }}
+            {{ busy ? `LIVE · ${overview.active.length} 并发` : activeReplay ? `并发回放 · ${missionFlows.length}` : 'STANDBY' }}
           </em>
         </span>
 
@@ -104,23 +104,28 @@
               :key="bot.id"
               type="button"
               class="bot-card"
-              :class="{ working: !!botFlow(bot.id, bot.name), focused: focusNodeId === `bot:${bot.id}`, off: !bot.enabled }"
+              :class="{ working: botFlowsFor(bot.id, bot.name).length > 0, focused: focusNodeId === `bot:${bot.id}`, off: !bot.enabled }"
               @click="toggleBotFocus(bot.id)"
             >
               <div class="bot-card-top">
                 <span class="bot-name">
-                  <i class="b-dot" :class="{ busy: !!botFlow(bot.id, bot.name), off: !bot.enabled }" />
+                  <i class="b-dot" :class="{ busy: botFlowsFor(bot.id, bot.name).length > 0, off: !bot.enabled }" />
                   <b>{{ bot.name }}</b>
                 </span>
-                <span v-if="botFlow(bot.id, bot.name)" class="bot-timer">
-                  {{ formatSec(botFlow(bot.id, bot.name)!.elapsedMs) }}
+                <span v-if="botFlowsFor(bot.id, bot.name).length" class="bot-timer">
+                  <template v-if="botFlowsFor(bot.id, bot.name).length > 1">
+                    {{ botFlowsFor(bot.id, bot.name).length }} 并发 ·
+                  </template>
+                  {{ formatSec(botFlowsFor(bot.id, bot.name)[0].elapsedMs) }}
                 </span>
                 <span v-else class="bot-idle">{{ bot.enabled ? '待命' : '停用' }}</span>
               </div>
 
-              <div v-if="botFlow(bot.id, bot.name)" class="bot-card-live">
-                <span class="bot-step-tag">{{ botFlow(bot.id, bot.name)!.stepLabel }}</span>
-                <span class="bot-msg">{{ botFlow(bot.id, bot.name)!.sender }}：{{ botFlow(bot.id, bot.name)!.question }}</span>
+              <div v-if="botFlowsFor(bot.id, bot.name).length" class="bot-card-live">
+                <span class="bot-step-tag">{{ botFlowsFor(bot.id, bot.name)[0].stepLabel }}</span>
+                <span class="bot-msg">
+                  {{ botFlowsFor(bot.id, bot.name)[0].sender }}：{{ botFlowsFor(bot.id, bot.name)[0].question }}
+                </span>
               </div>
               <div v-else class="bot-card-meta">
                 <span>{{ bot.conversationCount }} 个会话</span>
@@ -148,12 +153,12 @@
             :topology="overview.topology"
             :flows="missionFlows"
             :focus-node-id="focusNodeId"
-            :can-replay="!busy && !!latest"
+            :can-replay="!busy && recent.length > 0"
             :is-replay="activeReplay"
             @focus="focusNodeId = $event"
             @open-message="openMessage"
             @navigate="onNavigate"
-            @toggle-replay="activeReplay ? stopReplay() : latest && startReplay(latest)"
+            @toggle-replay="activeReplay ? stopReplay() : startConcurrentReplay()"
           />
         </div>
 
@@ -162,12 +167,12 @@
             <div class="tracker-info">
               <span class="tracker-badge" :class="{ live: isTrackingLive, replay: activeReplay }">
                 <LiveDot :active="isTrackingLive || activeReplay" :tone="isTrackingLive || activeReplay ? 'primary' : 'success'" />
-                <b>{{ isTrackingLive ? '实时处理中' : activeReplay ? '光路回放中' : (trackedMessage ? '最近处理回放' : 'AI 中枢待命') }}</b>
+                <b>{{ isTrackingLive ? '实时处理中' : activeReplay ? '并发回放中' : (trackedMessage ? '处理链路详情' : 'AI 中枢待命') }}</b>
               </span>
 
-              <div v-if="isTrackingLive && overview.active.length > 1" class="tracker-pager">
+              <div v-if="activeFlowTotal > 1" class="tracker-pager">
                 <button type="button" @click="shiftActive(-1)"><el-icon><ArrowLeft /></el-icon></button>
-                <span>{{ activeIndex + 1 }}/{{ overview.active.length }}</span>
+                <span>{{ activeIndex + 1 }}/{{ activeFlowTotal }}</span>
                 <button type="button" @click="shiftActive(1)"><el-icon><ArrowRight /></el-icon></button>
               </div>
 
@@ -224,25 +229,24 @@
         </section>
       </main>
 
-      <!-- 右栏：Live Trace 实时事件流 / 耗时分析瀑布图 -->
-      <aside class="mission-col col-right panel-box">
-        <header class="right-head">
-          <el-segmented
-            v-model="rightTab"
-            size="small"
-            :options="[{ label: '实时 Trace', value: 'recent' }, { label: '耗时分析', value: 'stages' }]"
-          />
-          <el-button v-if="rightTab === 'recent'" link type="primary" size="small" @click="$router.push('/messages')">全部</el-button>
-        </header>
+      <!-- 右栏：上下同屏分栏（可拖拽调比：上半实时 Trace 流，下半耗时分析瀑布图） -->
+      <aside ref="rightColRef" class="mission-col col-right panel-box" :class="{ 'is-resizing': isDraggingSplit }">
+        <section class="right-split-top" :style="{ flex: `0 0 ${rightTopRatio}%` }">
+          <header class="right-head">
+            <div class="right-title">
+              <strong>实时 Trace</strong>
+              <span class="box-meta">{{ recent.length }} 条</span>
+            </div>
+            <el-button link type="primary" size="small" @click="$router.push('/messages')">全部</el-button>
+          </header>
 
-        <div v-if="rightTab === 'recent'" class="right-body">
           <div class="trace-scroll">
             <TransitionGroup name="live" tag="ul" class="trace-list">
               <li
                 v-for="row in recent"
                 :key="row.id"
                 class="trace-item"
-                :class="{ selected: traceScope === row.id || replayRow?.id === row.id }"
+                :class="{ selected: traceScope === row.id || isReplayingRow(row.id) }"
                 @click="pickRow(row.id)"
               >
                 <div class="trace-top">
@@ -252,49 +256,81 @@
                 </div>
                 <strong class="trace-q">{{ mentions(row.content, row.mentionNames) || '（没有文字内容）' }}</strong>
                 <div class="trace-foot">
-                  <span class="trace-bot">{{ row.bot }}</span>
-                  <span v-if="row.hitKnowledgeBases?.length" class="trace-kb">
-                    {{ row.hitKnowledgeBases.map(k => `${k.name}(${k.hits})`).join(' · ') }}
-                  </span>
-                  <span class="pill" :class="outcomeOf(row).tone">{{ outcomeOf(row).text }}</span>
-                  <span class="trace-ms" :class="{ slow: rowTotal(row) > 5000 }">
-                    {{ rowTotal(row) ? (rowTotal(row) / 1000).toFixed(1) + 's' : '—' }}
-                  </span>
-                  <div class="trace-ops">
-                    <el-tooltip content="在拓扑上回放光束轨迹" placement="left" :show-after="200">
-                      <button type="button" class="trace-btn" @click.stop="startReplay(row)">
-                        <el-icon><VideoPlay /></el-icon>
+                  <div class="trace-foot-meta">
+                    <span class="trace-bot" :title="row.bot">{{ row.bot }}</span>
+                    <span
+                      v-if="row.hitKnowledgeBases?.length"
+                      class="trace-kb"
+                      :title="row.hitKnowledgeBases.map(k => `${k.name}(${k.hits})`).join(' · ')"
+                    >
+                      {{ row.hitKnowledgeBases.map(k => `${k.name}(${k.hits})`).join(' · ') }}
+                    </span>
+                  </div>
+                  <div class="trace-foot-right">
+                    <span class="pill" :class="outcomeOf(row).tone" :title="outcomeOf(row).title">{{ outcomeOf(row).text }}</span>
+                    <span class="trace-ms" :class="{ slow: rowTotal(row) > 5000 }">
+                      {{ rowTotal(row) ? (rowTotal(row) / 1000).toFixed(1) + 's' : '—' }}
+                    </span>
+                    <div class="trace-ops">
+                      <el-tooltip content="在拓扑上回放光束轨迹" placement="left" :show-after="200">
+                        <button type="button" class="trace-btn" @click.stop="startSingleReplay(row)">
+                          <el-icon><VideoPlay /></el-icon>
+                        </button>
+                      </el-tooltip>
+                      <button type="button" class="trace-btn" title="查看详情" @click.stop="openMessage(row.id)">
+                        <el-icon><ArrowRight /></el-icon>
                       </button>
-                    </el-tooltip>
-                    <button type="button" class="trace-btn" title="查看详情" @click.stop="openMessage(row.id)">
-                      <el-icon><ArrowRight /></el-icon>
-                    </button>
+                    </div>
                   </div>
                 </div>
               </li>
             </TransitionGroup>
             <EmptyState v-if="!recent.length" compact title="暂无消息流水" description="机器人被 @ 或收到私聊后会实时滚动呈现在此。" />
           </div>
+        </section>
+
+        <div
+          class="right-splitter"
+          :class="{ dragging: isDraggingSplit }"
+          role="separator"
+          aria-orientation="horizontal"
+          title="上下拖拽调整实时 Trace 与耗时分析高度，双击恢复默认"
+          @pointerdown="startRightSplitDrag"
+          @dblclick="resetRightSplit"
+        >
+          <span class="splitter-grip" />
         </div>
 
-        <div v-else class="right-body stages-pane">
-          <el-select v-model="traceScope" size="small" style="width: 100%">
-            <el-option label="最近消息平均用时" value="average" />
-            <el-option
-              v-for="row in overview.pipelines"
-              :key="row.id"
-              :value="row.id"
-              :label="row.time + ' · ' + (row.sender ? row.sender + '：' : '') + (mentions(row.content, row.mentionNames) || '群消息')"
-            />
-          </el-select>
-          <div class="stage-scroll">
-            <StageBars :stages="shownStages" :waterfall="traceScope !== 'average'" />
+        <section class="right-split-bottom">
+          <header class="right-head">
+            <div class="right-title">
+              <strong>耗时分析</strong>
+              <span class="box-meta">{{ traceScope === 'average' ? '24h 平均' : '单条瀑布' }}</span>
+            </div>
+            <el-button v-if="traceScope !== 'average'" link type="primary" size="small" @click="traceScope = 'average'">
+              切回平均
+            </el-button>
+          </header>
+
+          <div class="stages-pane">
+            <el-select v-model="traceScope" size="small" style="width: 100%">
+              <el-option label="最近消息平均用时" value="average" />
+              <el-option
+                v-for="row in overview.pipelines"
+                :key="row.id"
+                :value="row.id"
+                :label="row.time + ' · ' + (row.sender ? row.sender + '：' : '') + (mentions(row.content, row.mentionNames) || '群消息')"
+              />
+            </el-select>
+            <div class="stage-scroll">
+              <StageBars :stages="shownStages" :waterfall="traceScope !== 'average'" />
+            </div>
+            <p class="total-line">
+              {{ traceScope === 'average' ? '平均总用时' : '总用时' }}
+              <strong>{{ shownTotal == null ? '—' : (shownTotal / 1000).toFixed(2) + ' 秒' }}</strong>
+            </p>
           </div>
-          <p class="total-line">
-            {{ traceScope === 'average' ? '平均总用时' : '总用时' }}
-            <strong>{{ shownTotal == null ? '—' : (shownTotal / 1000).toFixed(2) + ' 秒' }}</strong>
-          </p>
-        </div>
+        </section>
       </aside>
     </div>
 
@@ -332,10 +368,87 @@ import { buildLivePipelineSteps, type LivePipelineStep } from '@/utils/pipeline-
 import { useAuthStore } from '@/stores/auth'
 import { useShellStore } from '@/stores/shell'
 
+interface ReplayItem {
+  row: PipelineRow
+  tick: number // < 0 表示延迟交错入场
+  runnable: number[]
+  baseSteps: LivePipelineStep[]
+}
+
 const topoRef = ref<InstanceType<typeof MissionFlowTopology>>()
-const rightTab = ref<'recent' | 'stages'>('recent')
 const activeIndex = ref(0)
 const focusNodeId = ref<string | null>(null)
+
+const RIGHT_SPLIT_KEY = 'dashboard-right-split-ratio'
+const DEFAULT_RIGHT_TOP_RATIO = 42
+
+function clampRightRatio(val: number) {
+  return Math.min(78, Math.max(22, val))
+}
+
+function loadRightSplitRatio(): number {
+  try {
+    const raw = Number(localStorage.getItem(RIGHT_SPLIT_KEY))
+    if (Number.isFinite(raw) && raw > 0) return clampRightRatio(raw)
+  } catch { /* ignore storage errors */ }
+  return DEFAULT_RIGHT_TOP_RATIO
+}
+
+const rightColRef = ref<HTMLElement | null>(null)
+const rightTopRatio = ref<number>(loadRightSplitRatio())
+const isDraggingSplit = ref(false)
+let stopSplitDragCleanup: (() => void) | null = null
+
+function persistRightSplitRatio(val: number) {
+  try {
+    localStorage.setItem(RIGHT_SPLIT_KEY, String(Math.round(val)))
+  } catch { /* ignore storage errors */ }
+}
+
+function startRightSplitDrag(e: PointerEvent) {
+  if (e.button !== 0 || !rightColRef.value) return
+  e.preventDefault()
+  stopSplitDragCleanup?.()
+  isDraggingSplit.value = true
+  const prevCursor = document.body.style.cursor
+  const prevSelect = document.body.style.userSelect
+  document.body.style.cursor = 'row-resize'
+  document.body.style.userSelect = 'none'
+
+  const onMove = (ev: PointerEvent) => {
+    const el = rightColRef.value
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (rect.height <= 0) return
+    const ratio = ((ev.clientY - rect.top) / rect.height) * 100
+    rightTopRatio.value = clampRightRatio(ratio)
+  }
+
+  const cleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onEnd)
+    window.removeEventListener('pointercancel', onEnd)
+    document.body.style.cursor = prevCursor
+    document.body.style.userSelect = prevSelect
+    isDraggingSplit.value = false
+    stopSplitDragCleanup = null
+  }
+
+  const onEnd = () => {
+    cleanup()
+    persistRightSplitRatio(rightTopRatio.value)
+  }
+
+  stopSplitDragCleanup = cleanup
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onEnd)
+  window.addEventListener('pointercancel', onEnd)
+}
+
+function resetRightSplit() {
+  rightTopRatio.value = DEFAULT_RIGHT_TOP_RATIO
+  persistRightSplitRatio(DEFAULT_RIGHT_TOP_RATIO)
+}
 
 const overview = ref<SystemOverview>(createEmptyOverview())
 const stats = ref<LearningStats | null>(null)
@@ -365,64 +478,105 @@ watch(busy, (isBusy) => {
   }
 }, { immediate: true })
 
-// 轨迹回放状态（空闲时逐帧演示真实历史轨迹）
-const replayRow = ref<PipelineRow | null>(null)
-const replaySeqIdx = ref(0)
+// 多群并发轨迹回放引擎
+const replayItems = ref<ReplayItem[]>([])
 let replayTimer: ReturnType<typeof setInterval> | null = null
 
-const activeReplay = computed(() => !busy.value && replayRow.value != null)
+const activeReplay = computed(() => !busy.value && replayItems.value.length > 0)
 const botList = computed(() => overview.value.topology?.bots || [])
+
+function buildReplayEntry(row: PipelineRow, delayTicks = 0): ReplayItem {
+  const baseSteps = buildLivePipelineSteps({
+    isLive: false,
+    timeline: row.timeline,
+    outcome: row.outcome,
+  })
+  const nonSkipped = baseSteps.map((s, idx) => (s.status !== 'skipped' ? idx : -1)).filter(i => i >= 0)
+  return {
+    row,
+    tick: -delayTicks,
+    runnable: nonSkipped.length ? nonSkipped : baseSteps.map((_, idx) => idx),
+    baseSteps,
+  }
+}
 
 function stopReplay() {
   if (replayTimer != null) {
     clearInterval(replayTimer)
     replayTimer = null
   }
-  replayRow.value = null
-  replaySeqIdx.value = 0
+  replayItems.value = []
 }
 
-const replayFullSteps = computed(() => {
-  if (!replayRow.value) return []
-  return buildLivePipelineSteps({
-    isLive: false,
-    timeline: replayRow.value.timeline,
-    outcome: replayRow.value.outcome,
-  })
-})
+function runReplayLoop() {
+  if (replayTimer != null) clearInterval(replayTimer)
+  replayTimer = setInterval(() => {
+    let anyActive = false
+    const next: ReplayItem[] = []
+    for (const item of replayItems.value) {
+      const nextTick = item.tick + 1
+      if (nextTick < item.runnable.length) {
+        anyActive = true
+        next.push({ ...item, tick: nextTick })
+      }
+    }
+    replayItems.value = next
+    if (!anyActive) stopReplay()
+  }, 950)
+}
 
-const replayRunnableIndices = computed(() => {
-  const steps = replayFullSteps.value
-  const nonSkipped = steps.map((s, idx) => (s.status !== 'skipped' ? idx : -1)).filter(i => i >= 0)
-  return nonSkipped.length ? nonSkipped : steps.map((_, idx) => idx)
-})
-
-function startReplay(row: PipelineRow) {
+function startSingleReplay(row: PipelineRow) {
   if (busy.value) return
   stopReplay()
-  replayRow.value = row
-  replaySeqIdx.value = 0
-  replayTimer = setInterval(() => {
-    const seq = replayRunnableIndices.value
-    if (replaySeqIdx.value < seq.length - 1) {
-      replaySeqIdx.value++
-    } else {
-      stopReplay()
-    }
-  }, 950)
+  activeIndex.value = 0
+  replayItems.value = [buildReplayEntry(row, 0)]
+  traceScope.value = row.id
+  runReplayLoop()
+}
+
+function startConcurrentReplay() {
+  if (busy.value) return
+  stopReplay()
+  const pool = recent.value.length ? recent.value : overview.value.pipelines
+  if (!pool.length) return
+  // 挑选最多 3 条不同会话的最新记录并发交错回放
+  const picked: PipelineRow[] = []
+  const seenConv = new Set<string>()
+  for (const row of pool) {
+    const key = row.conversationId || row.conversation || row.id
+    if (seenConv.has(key)) continue
+    seenConv.add(key)
+    picked.push(row)
+    if (picked.length >= 3) break
+  }
+  if (!picked.length) picked.push(pool[0])
+
+  activeIndex.value = 0
+  replayItems.value = picked.map((row, idx) => buildReplayEntry(row, idx * 2))
+  traceScope.value = picked[0].id
+  runReplayLoop()
+}
+
+function isReplayingRow(id: string) {
+  return replayItems.value.some(item => item.row.id === id)
 }
 
 watch(busy, (isBusy) => {
   if (isBusy) stopReplay()
 })
 
-watch(() => overview.value.active.length, (len) => {
+const activeFlowTotal = computed(() =>
+  busy.value ? overview.value.active.length : activeReplay.value ? missionFlows.value.length : 0,
+)
+
+watch(activeFlowTotal, (len) => {
   if (len <= 0) activeIndex.value = 0
   else if (activeIndex.value >= len) activeIndex.value = len - 1
 })
 
 onBeforeUnmount(() => {
   stopReplay()
+  stopSplitDragCleanup?.()
   if (stopwatchTimer != null) clearInterval(stopwatchTimer)
 })
 
@@ -432,7 +586,7 @@ function toggleBotFocus(botId: string) {
 }
 
 function shiftActive(delta: number) {
-  const len = overview.value.active.length
+  const len = activeFlowTotal.value
   if (len <= 1) return
   activeIndex.value = (activeIndex.value + delta + len) % len
 }
@@ -509,12 +663,22 @@ const activeIds = computed(() => new Set(overview.value.active.map(task => task.
 const recent = computed(() => overview.value.pipelines.filter(row => !activeIds.value.has(row.id)).slice(0, 20))
 const latest = computed(() => recent.value[0] || overview.value.pipelines[0] || null)
 
+const traceScope = ref('average')
+const selected = computed(() => overview.value.pipelines.find(row => row.id === traceScope.value))
+
 const trackedActive = computed(() => {
   if (!overview.value.active.length) return null
   return overview.value.active[Math.min(activeIndex.value, overview.value.active.length - 1)] || null
 })
 const isTrackingLive = computed(() => Boolean(trackedActive.value))
-const trackedSourceRow = computed(() => replayRow.value || latest.value)
+
+const activeReplayItems = computed(() => replayItems.value.filter(item => item.tick >= 0))
+const trackedReplayItem = computed(() => {
+  if (!activeReplayItems.value.length) return null
+  return activeReplayItems.value[Math.min(activeIndex.value, activeReplayItems.value.length - 1)] || activeReplayItems.value[0]
+})
+
+const trackedStaticRow = computed(() => selected.value || latest.value)
 
 const trackedMessage = computed(() => {
   if (trackedActive.value) {
@@ -531,7 +695,7 @@ const trackedMessage = computed(() => {
       outcome: null,
     }
   }
-  const r = trackedSourceRow.value
+  const r = trackedReplayItem.value?.row || trackedStaticRow.value
   if (r) {
     const whereParts = [r.conversation || '私聊', r.bot, r.time].filter(Boolean)
     const total = rowTotal(r)
@@ -548,6 +712,16 @@ const trackedMessage = computed(() => {
   return null
 })
 
+function replayStepsFor(item: ReplayItem): LivePipelineStep[] {
+  const activeTargetIdx = item.runnable[Math.min(item.tick, item.runnable.length - 1)] ?? 0
+  return item.baseSteps.map((s, idx) => {
+    if (s.status === 'skipped') return s
+    if (idx < activeTargetIdx) return { ...s, status: 'done' }
+    if (idx === activeTargetIdx) return { ...s, status: 'active' }
+    return { ...s, status: 'pending' }
+  })
+}
+
 const liveSteps = computed((): LivePipelineStep[] => {
   if (trackedActive.value) {
     return buildLivePipelineSteps({
@@ -556,21 +730,14 @@ const liveSteps = computed((): LivePipelineStep[] => {
       activeStage: trackedActive.value.stage,
     })
   }
-  if (activeReplay.value && replayRow.value) {
-    const steps = replayFullSteps.value
-    const activeTargetIdx = replayRunnableIndices.value[replaySeqIdx.value] ?? 0
-    return steps.map((s, idx) => {
-      if (s.status === 'skipped') return s
-      if (idx < activeTargetIdx) return { ...s, status: 'done' }
-      if (idx === activeTargetIdx) return { ...s, status: 'active' }
-      return { ...s, status: 'pending' }
-    })
+  if (trackedReplayItem.value) {
+    return replayStepsFor(trackedReplayItem.value)
   }
-  if (latest.value) {
+  if (trackedStaticRow.value) {
     return buildLivePipelineSteps({
       isLive: false,
-      timeline: latest.value.timeline,
-      outcome: latest.value.outcome,
+      timeline: trackedStaticRow.value.timeline,
+      outcome: trackedStaticRow.value.outcome,
     })
   }
   return []
@@ -590,6 +757,8 @@ const missionFlows = computed((): MissionFlow[] => {
         id: task.id,
         botId: task.botId,
         botName: task.bot,
+        serviceId: task.serviceId,
+        serviceName: task.serviceName,
         conversationId: task.conversationId,
         conversationName: task.conversation,
         sender: task.sender || '用户',
@@ -606,35 +775,40 @@ const missionFlows = computed((): MissionFlow[] => {
       }
     })
   }
-  if (activeReplay.value && replayRow.value) {
-    const r = replayRow.value
-    const activeStep = liveSteps.value.find(s => s.status === 'active') || liveSteps.value[0]
-    if (!activeStep) return []
-    return [{
-      id: r.id,
-      botId: r.botId,
-      botName: r.bot,
-      conversationId: r.conversationId,
-      conversationName: r.conversation,
-      sender: r.sender || '用户',
-      question: mentions(r.content, r.mentionNames) || '（没有文字内容）',
-      stage: activeStep.label,
-      stepKey: activeStep.key,
-      stepLabel: activeStep.label,
-      stepSub: activeStep.subLabel,
-      knowledgeBaseIds: r.knowledgeBaseIds,
-      hitKnowledgeBases: r.hitKnowledgeBases,
-      modelProfileId: r.modelProfileId,
-      modelName: r.model?.name,
-      isReplay: true,
-      outcome: r.outcome,
-    }]
+  if (activeReplayItems.value.length) {
+    return activeReplayItems.value.map((item) => {
+      const r = item.row
+      const steps = replayStepsFor(item)
+      const activeStep = steps.find(s => s.status === 'active') || steps[0]
+      return {
+        id: r.id,
+        botId: r.botId,
+        botName: r.bot,
+        serviceId: r.serviceId,
+        serviceName: r.serviceName,
+        conversationId: r.conversationId,
+        conversationName: r.conversation,
+        sender: r.sender || '用户',
+        question: mentions(r.content, r.mentionNames) || '（没有文字内容）',
+        stage: activeStep.label,
+        stepKey: activeStep.key,
+        stepLabel: activeStep.label,
+        stepSub: activeStep.subLabel,
+        knowledgeBaseIds: r.knowledgeBaseIds,
+        hitKnowledgeBases: r.hitKnowledgeBases,
+        modelProfileId: r.modelProfileId,
+        modelName: r.model?.name,
+        elapsedMs: (item.tick + 1) * 950,
+        isReplay: true,
+        outcome: r.outcome,
+      }
+    })
   }
   return []
 })
 
-function botFlow(botId: string, botName: string): MissionFlow | undefined {
-  return missionFlows.value.find(f => (f.botId && f.botId === botId) || (!f.botId && f.botName === botName))
+function botFlowsFor(botId: string, botName: string): MissionFlow[] {
+  return missionFlows.value.filter(f => (f.botId && f.botId === botId) || (!f.botId && f.botName === botName))
 }
 
 function stepLinkClass(idx: number) {
@@ -681,12 +855,7 @@ function outcomeOf(row: PipelineRow): { text: string; tone: string; title?: stri
   return rowFailed(row) ? { text: '失败', tone: 'bad' } : { text: '已完成', tone: 'good' }
 }
 function pickRow(id: string) {
-  if (traceScope.value === id) {
-    traceScope.value = 'average'
-  } else {
-    traceScope.value = id
-    rightTab.value = 'stages'
-  }
+  traceScope.value = traceScope.value === id ? 'average' : id
 }
 function average(values: Array<number | null | undefined>) {
   const measured = values.filter((value): value is number => typeof value === 'number' && value > 0)
@@ -703,8 +872,6 @@ function legacyStages(rows: PipelineRow[]): TimingStage[] {
     { label: '投递', ms: average(rows.map(r => r.delivery.ms)), status: 'success' },
   ]
 }
-const traceScope = ref('average')
-const selected = computed(() => overview.value.pipelines.find(row => row.id === traceScope.value))
 const shownTotal = computed(() => traceScope.value === 'average' ? avgTotal.value || null : selected.value ? rowTotal(selected.value) : null)
 const shownStages = computed((): TimingStage[] => {
   if (selected.value) return selected.value.timeline?.stages || legacyStages([selected.value])
@@ -887,7 +1054,7 @@ useAdminEvents(['messages','system_alerts','inbox_tasks','outbox_tasks','model_c
 /* 2. 三栏作战室主体 */
 .mission-grid {
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr) 326px;
+  grid-template-columns: 276px minmax(0, 1fr) 338px;
   gap: 12px;
   min-height: 0;
   overflow: hidden;
@@ -952,7 +1119,7 @@ useAdminEvents(['messages','system_alerts','inbox_tasks','outbox_tasks','model_c
 .b-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: #34d399; }
 .b-dot.busy { background: #38bdf8; box-shadow: 0 0 8px #38bdf8; }
 .b-dot.off { background: #64748b; }
-.bot-timer { font-size: 11.5px; font-weight: 700; color: #7dd3fc; font-variant-numeric: tabular-nums; }
+.bot-timer { font-size: 11.5px; font-weight: 700; color: #7dd3fc; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bot-idle { font-size: 11px; color: #64748b; }
 .bot-card-meta { display: flex; justify-content: space-between; font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums; }
 .bot-card-live { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -1137,54 +1304,154 @@ useAdminEvents(['messages','system_alerts','inbox_tasks','outbox_tasks','model_c
 .step-chip.is-failed { border-color: rgba(248, 113, 113, 0.65); background: rgba(239, 68, 68, 0.14); }
 .step-tip { max-width: 340px; white-space: pre-line; line-height: 1.55; font-size: 12px; }
 
-/* 右栏：Live Trace 流 */
+/* 右栏：上下双栏同屏（可拖拽调整实时 Trace 与耗时分析高度比例） */
 .col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+.col-right.is-resizing .trace-scroll,
+.col-right.is-resizing .stage-scroll {
+  pointer-events: none;
+}
+.right-split-top {
+  flex: 0 0 42%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
+.right-splitter {
+  flex: none;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  background: rgba(15, 23, 42, 0.72);
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  transition: background 0.15s ease;
+}
+.splitter-grip {
+  width: 38px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.42);
+  transition: background 0.15s ease, width 0.15s ease, box-shadow 0.15s ease;
+}
+.right-splitter:hover,
+.right-splitter.dragging {
+  background: rgba(14, 165, 233, 0.14);
+}
+.right-splitter:hover .splitter-grip,
+.right-splitter.dragging .splitter-grip {
+  width: 54px;
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+}
+.right-split-bottom {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgba(6, 11, 24, 0.45);
+}
 .right-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
 }
-.right-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.right-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.right-title strong { color: #f8fafc; font-weight: 600; }
+
 .trace-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .trace-list { margin: 0; padding: 0; list-style: none; }
 .trace-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 10px 12px;
+  gap: 4px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
 }
 .trace-item:hover { background: rgba(56, 189, 248, 0.07); }
-.trace-item.selected { background: var(--primary-light); }
+.trace-item.selected { background: rgba(56, 189, 248, 0.14); border-left: 2px solid #38bdf8; }
 .trace-top { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
 .trace-who { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trace-who b { color: var(--text-2); }
 .trace-time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.trace-q { font-size: 12.5px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.trace-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.trace-bot { font-size: 10.5px; color: #7dd3fc; }
+.trace-q { font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trace-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.trace-foot-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+}
+.trace-bot {
+  flex: 0 1 auto;
+  max-width: 88px;
+  min-width: 32px;
+  font-size: 10.5px;
+  color: #7dd3fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .trace-kb {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   padding: 0 6px;
   border-radius: 999px;
   background: rgba(52, 211, 153, 0.12);
   color: #6ee7b7;
   font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.trace-ms { margin-left: auto; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.trace-foot-right {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.trace-foot-right .pill {
+  flex: none;
+  white-space: nowrap;
+}
+.trace-ms { flex: none; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .trace-ms.slow { color: var(--danger); }
 .trace-ops { display: inline-flex; align-items: center; gap: 2px; }
 .trace-btn {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 0;
   border-radius: 6px;
   background: none;
@@ -1193,10 +1460,17 @@ useAdminEvents(['messages','system_alerts','inbox_tasks','outbox_tasks','model_c
 }
 .trace-btn:hover { background: var(--surface-3); color: var(--primary-text); }
 
-.stages-pane { padding: 12px; gap: 10px; }
+.stages-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px 10px;
+}
 .stage-scroll { flex: 1; min-height: 0; overflow-y: auto; }
-.total-line { margin: 0; padding-top: 8px; border-top: 1px solid var(--line); text-align: right; color: var(--muted); font-size: 12.5px; }
-.total-line strong { margin-left: 4px; color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+.total-line { flex: none; margin: 0; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.14); text-align: right; color: var(--muted); font-size: 12px; }
+.total-line strong { margin-left: 4px; color: var(--text); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 
 .cost-detail { margin: 0; padding: 0; border: 0; background: transparent; }
 .cost-detail :deep(h2) { display: none; }
@@ -1215,13 +1489,13 @@ useAdminEvents(['messages','system_alerts','inbox_tasks','outbox_tasks','model_c
 .alert-detail { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 @media (max-width: 1280px) {
-  .mission-grid { grid-template-columns: 240px minmax(0, 1fr) 290px; }
+  .mission-grid { grid-template-columns: 240px minmax(0, 1fr) 300px; }
 }
 @media (max-width: 1024px) {
   .mission-dashboard { height: auto; min-height: 100vh; overflow-y: auto; }
   .mission-grid { grid-template-columns: 1fr; overflow: visible; }
   .topo-stage { min-height: 440px; }
-  .col-right { max-height: 480px; }
+  .col-right { min-height: 540px; max-height: 680px; }
   .tele-queues { display: none; }
 }
 </style>

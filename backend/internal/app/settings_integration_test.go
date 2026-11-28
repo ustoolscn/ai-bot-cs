@@ -108,6 +108,13 @@ func TestRuntimeSettingsDynamicBehavior(t *testing.T) {
 	if _, err = pool.Exec(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,content,created_at) VALUES('qq',$1,$2,'inbound','old',$3)`, botID, conversationID, old); err != nil {
 		t.Fatal(err)
 	}
+	var failedOldID string
+	if err = pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,content,created_at) VALUES('qq',$1,$2,'inbound','old-failed',$3) RETURNING id::text`, botID, conversationID, old).Scan(&failedOldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(ctx, `INSERT INTO inbox_tasks(message_id,status,last_error,created_at,updated_at) VALUES($1,'failed','boom',$2,$2)`, failedOldID, old); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = pool.Exec(ctx, `INSERT INTO webhook_events(channel,bot_id,platform_event_id,event_type,raw_event,created_at) VALUES('qq',$1,'old-event','TEST','{}'::jsonb,$2)`, botID, old); err != nil {
 		t.Fatal(err)
 	}
@@ -117,14 +124,15 @@ func TestRuntimeSettingsDynamicBehavior(t *testing.T) {
 	if err = restarted.processMaintenance(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var oldMessages, oldEvents, newMessages, newEvents, expiredSessions int
+	var oldMessages, failedOldMessages, oldEvents, newMessages, newEvents, expiredSessions int
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE content='old'").Scan(&oldMessages)
+	_ = pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE id=$1", failedOldID).Scan(&failedOldMessages)
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM webhook_events WHERE platform_event_id='old-event'").Scan(&oldEvents)
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE platform_message_id='settings-message'").Scan(&newMessages)
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM webhook_events WHERE platform_event_id='settings-event'").Scan(&newEvents)
 	_ = pool.QueryRow(ctx, "SELECT count(*) FROM admin_sessions WHERE expires_at<now()").Scan(&expiredSessions)
-	if oldMessages != 0 || oldEvents != 0 || newMessages != 1 || newEvents != 1 || expiredSessions != 0 {
-		t.Fatalf("retention oldMessages=%d oldEvents=%d newMessages=%d newEvents=%d expiredSessions=%d", oldMessages, oldEvents, newMessages, newEvents, expiredSessions)
+	if oldMessages != 0 || failedOldMessages != 1 || oldEvents != 0 || newMessages != 1 || newEvents != 1 || expiredSessions != 0 {
+		t.Fatalf("retention oldMessages=%d failedOldMessages=%d oldEvents=%d newMessages=%d newEvents=%d expiredSessions=%d", oldMessages, failedOldMessages, oldEvents, newMessages, newEvents, expiredSessions)
 	}
 }
 

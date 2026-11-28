@@ -22,26 +22,44 @@
       </div>
     </section>
 
-    <div v-if="bots.length" class="entity-list cyber-panel">
-      <div v-for="bot in bots" :key="bot.id" class="entity-row clickable" @click="$router.push({ name: 'bot-services', params: { id: bot.id } })">
-        <div class="entity-name"><span class="entity-icon"><el-icon><Connection /></el-icon></span><div><strong><span>{{ bot.name }}</span><StatusBadge :status="bot.enabled ? bot.status : 'offline'" :text="bot.enabled ? undefined : '已停用'" /></strong><small>AppID {{ bot.appId }}</small></div></div>
-        <div class="entity-facts">
-          <div><span>最近收到消息</span><strong>{{ bot.lastEventAt || '—' }}</strong></div>
-          <div class="wide-fact"><span>回调地址</span><strong v-if="isAbsolute(bot.callbackUrl)" class="mono" :title="bot.callbackUrl">{{ bot.callbackUrl }}</strong><el-button v-else link type="warning" @click.stop="$router.push({ path: '/system', query: { tab: 'settings' } })">先配置公网地址</el-button></div>
+    <div v-if="!loaded" v-loading="true" class="entity-list cyber-panel bots-loading" />
+    <div v-else-if="bots.length" class="entity-list cyber-panel">
+      <div v-for="bot in bots" :key="bot.id" class="bot-item clickable" @click="$router.push({ name: 'bot-services', params: { id: bot.id } })">
+        <div class="entity-row">
+          <div class="entity-name"><span class="entity-icon"><el-icon><Connection /></el-icon></span><div><strong><span>{{ bot.name }}</span><StatusBadge :status="bot.enabled ? bot.status : 'offline'" :text="bot.enabled ? undefined : '已停用'" /></strong><small>AppID {{ bot.appId }}</small></div></div>
+          <div class="entity-facts">
+            <div><span>最近收到消息</span><strong>{{ bot.lastEventAt || '—' }}</strong></div>
+            <div class="wide-fact"><span>回调地址</span><strong v-if="isAbsolute(bot.callbackUrl)" class="mono" :title="bot.callbackUrl">{{ bot.callbackUrl }}</strong><el-button v-else link type="warning" @click.stop="$router.push({ path: '/system', query: { tab: 'settings' } })">先配置公网地址</el-button></div>
+          </div>
+          <div class="entity-actions" @click.stop>
+            <el-tooltip :content="bot.enabled ? '停用后不再回复任何消息' : '启用机器人'"><el-switch v-model="bot.enabled" :aria-label="'启用 ' + bot.name" @change="toggle(bot)" /></el-tooltip>
+            <el-button :icon="Headset" @click="openOperators(bot)">人工客服{{ bot.operatorCount ? ` (${bot.operatorCount})` : '' }}</el-button>
+            <el-button @click="edit(bot)">接入配置</el-button>
+            <el-tooltip :content="isAbsolute(bot.callbackUrl) ? '复制回调地址' : '请先配置公网地址'">
+              <el-button :icon="CopyDocument" :disabled="!isAbsolute(bot.callbackUrl)" :aria-label="bot.name + ' 复制回调地址'" @click="copy(bot.callbackUrl)" />
+            </el-tooltip>
+            <el-icon class="row-chevron"><ArrowRight /></el-icon>
+          </div>
         </div>
-        <div class="entity-actions" @click.stop>
-          <el-tooltip :content="bot.enabled ? '停用后不再回复任何消息' : '启用机器人'"><el-switch v-model="bot.enabled" :aria-label="'启用 ' + bot.name" @change="toggle(bot)" /></el-tooltip>
-          <el-button @click="edit(bot)">接入配置</el-button>
-          <el-dropdown trigger="click" placement="bottom-end" @command="(cmd: string) => cmd === 'copy' ? copy(bot.callbackUrl) : openOperators(bot)">
-            <el-button :icon="MoreFilled" :aria-label="bot.name + ' 的更多操作'" />
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="copy" :icon="CopyDocument" :disabled="!isAbsolute(bot.callbackUrl)">复制回调地址</el-dropdown-item>
-                <el-dropdown-item command="operators" :icon="Headset">绑定人工客服</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-          <el-icon class="row-chevron"><ArrowRight /></el-icon>
+        <div class="bot-services-bar" @click.stop>
+          <span class="bsb-label">绑定客服 ({{ bot.services?.length || 0 }})</span>
+          <div class="bsb-chips">
+            <button
+              v-for="svc in (bot.services || [])"
+              :key="svc.id"
+              type="button"
+              class="svc-chip"
+              @click="$router.push({ name: 'bot-service', params: { id: bot.id, serviceId: svc.id } })"
+            >
+              <i class="svc-dot" />
+              <span>{{ svc.name }}</span>
+            </button>
+            <span v-if="!bot.services?.length" class="bsb-empty">暂未绑定 AI 客服</span>
+          </div>
+          <div class="bsb-ops">
+            <el-button size="small" link type="primary" :icon="Plus" @click="$router.push({ name: 'bot-service', params: { id: bot.id, serviceId: 'new' } })">添加客服</el-button>
+            <el-button size="small" link @click="$router.push({ name: 'bot-services', params: { id: bot.id } })">全部客服</el-button>
+          </div>
         </div>
       </div>
     </div>
@@ -94,22 +112,27 @@
 
 <script setup lang="ts">
 import { useAdminEvents } from '@/composables/useAdminEvents'
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { Connection, CopyDocument, Delete, Headset, Plus, Refresh, MoreFilled, ArrowRight } from '@element-plus/icons-vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { Connection, CopyDocument, Delete, Headset, Plus, Refresh, ArrowRight } from '@element-plus/icons-vue'
 import EmptyState from '@/components/EmptyState.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
-import { animateStagger } from '@/utils/motion'
 import type { Bot, HumanOperator, SystemOverview } from '@/types'
 import { createEmptyOverview } from '@/utils/overview'
 const pageRef = ref<HTMLElement>()
-const bots = ref<Bot[]>([]); const overview = ref<SystemOverview>(createEmptyOverview()); const dialogVisible = ref(false); const secret = ref(''); const form = reactive<Partial<Bot>>({})
+const bots = ref<Bot[]>([]); const overview = ref<SystemOverview>(createEmptyOverview()); const loaded = ref(false); const dialogVisible = ref(false); const secret = ref(''); const form = reactive<Partial<Bot>>({})
 const todayMessages = computed(() => overview.value.messages24h === null ? '—' : overview.value.messages24h.toLocaleString())
 const averageSuccessRate = computed(() => overview.value.successRate === null ? '—' : `${overview.value.successRate.toFixed(1)}%`)
-onMounted(async () => { await load(); nextTick(() => animateStagger(pageRef.value)) })
-async function load() { [bots.value, overview.value] = await Promise.all([api.bots.list(), api.overview()]) }
+onMounted(() => { void load() })
+async function load() {
+  try {
+    [bots.value, overview.value] = await Promise.all([api.bots.list(), api.overview()])
+  } finally {
+    loaded.value = true
+  }
+}
 function openCreate() { Object.assign(form, { id: '', name: '', appId: '', enabled: true }); secret.value = ''; dialogVisible.value = true }
 function edit(bot: Bot) { Object.assign(form, bot); secret.value = ''; dialogVisible.value = true }
 const saving = ref(false)
@@ -143,15 +166,51 @@ async function toggleOperator(op: HumanOperator) {
   try { await api.bots.setHumanOperator(opBot.value.id, op.conversationId, op.enabled); ElMessage.success(op.enabled ? `${op.name || '该账号'} 已设为人工客服` : `已取消 ${op.name || '该账号'} 的人工客服`) }
   catch (e) { op.enabled = !op.enabled; ElMessage.error(e instanceof Error ? e.message : '操作失败') } finally { opSaving.value = '' }
 }
-useAdminEvents(['bots','messages','system_alerts'], load)
+useAdminEvents(['bots','bot_services','conversations','messages','system_alerts'], load)
 </script>
 
 <style scoped>
-.entity-row.clickable { cursor: pointer; }
+.bots-loading { min-height: 220px; }
+.bot-item { border-bottom: 1px solid var(--line); transition: background var(--dur-fast) var(--ease); }
+.bot-item:last-child { border-bottom: 0; }
+.bot-item.clickable { cursor: pointer; }
+.bot-item:hover { background: var(--surface-2); }
+.bot-item .entity-row { border-bottom: 0; }
+.bot-item .entity-row:hover { background: transparent; }
 .entity-row .entity-facts { grid-template-columns: minmax(110px, .7fr) minmax(0, 1.6fr); }
 .entity-actions .el-button { min-width: 32px; }
 .entity-actions .el-switch { margin-right: 4px; }
 .entity-actions .row-chevron { margin-left: 4px; }
+.bot-services-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 18px 12px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.28);
+  cursor: default;
+}
+.bsb-label { font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.bsb-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.svc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.1);
+  color: #e0f2fe;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .14s ease, background .14s ease;
+}
+.svc-chip:hover { border-color: rgba(56, 189, 248, 0.65); background: rgba(56, 189, 248, 0.2); }
+.svc-dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
+.bsb-empty { font-size: 12px; color: var(--faint); }
+.bsb-ops { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .dialog-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
 .dialog-foot .el-button + .el-button { margin-left: 0; }
 .op-steps { display: grid; gap: 6px; margin: 0 0 20px; padding-left: 20px; color: var(--text-2); font-size: 13px; line-height: 1.6; }

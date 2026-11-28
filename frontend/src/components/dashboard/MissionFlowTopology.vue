@@ -1,19 +1,19 @@
 <template>
-  <div class="mission-topo-wrap">
+  <div ref="wrapRef" class="mission-topo-wrap">
     <!-- 顶部微信息条：三列角色提示 + 快捷视图控制 -->
     <div class="topo-toolbar">
       <div class="topo-legend">
         <span class="leg-item"><i class="dot conv" />群聊 / 私聊</span>
+        <span class="leg-item"><i class="dot svc" />AI 客服（含模型）</span>
         <span class="leg-item"><i class="dot bot" />机器人</span>
         <span class="leg-item"><i class="dot mem" />记忆中枢</span>
         <span class="leg-item"><i class="dot kb" />知识库</span>
-        <span class="leg-item"><i class="dot model" />大模型</span>
       </div>
       <div class="topo-ops">
         <button v-if="focusNodeId" type="button" class="topo-btn" @click="emit('focus', null)">
           取消聚焦
         </button>
-        <button type="button" class="topo-btn" @click="fitNow">适配视图</button>
+        <button type="button" class="topo-btn" @click="() => fitNow(280)">适配视图</button>
         <button
           v-if="canReplay"
           type="button"
@@ -33,6 +33,7 @@
       :nodes-draggable="false"
       :nodes-connectable="false"
       :elements-selectable="false"
+      :fit-view-on-init="true"
       :min-zoom="0.45"
       :max-zoom="1.65"
       @node-click="onNodeClick"
@@ -58,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { VueFlow, useVueFlow, type NodeMouseEvent } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -86,24 +87,85 @@ const emit = defineEmits<{
   toggleReplay: []
 }>()
 
-const { fitView } = useVueFlow()
+const wrapRef = ref<HTMLElement | null>(null)
+const { fitView, onNodesInitialized } = useVueFlow()
 
 const graph = computed(() => buildMissionGraph(props.topology, props.flows, props.focusNodeId))
 
-function fitNow() {
-  void fitView({ padding: 0.12, duration: 280 })
+let fitTimer: ReturnType<typeof setTimeout> | null = null
+let fitRaf = 0
+let resizeObserver: ResizeObserver | null = null
+let lastW = 0
+let lastH = 0
+
+function fitNow(duration = 280) {
+  const el = wrapRef.value
+  if (!el || el.clientWidth < 80 || el.clientHeight < 80) return
+  if (!graph.value.nodes.length) return
+  void fitView({ padding: 0.12, maxZoom: 1.08, duration })
+}
+
+function clearScheduledFit() {
+  if (fitTimer != null) {
+    clearTimeout(fitTimer)
+    fitTimer = null
+  }
+  if (fitRaf) {
+    window.cancelAnimationFrame(fitRaf)
+    fitRaf = 0
+  }
+}
+
+function scheduleFit(duration = 220) {
+  clearScheduledFit()
+  fitRaf = window.requestAnimationFrame(() => {
+    fitRaf = window.requestAnimationFrame(() => {
+      fitTimer = setTimeout(() => {
+        fitTimer = null
+        fitNow(duration)
+      }, 60)
+    })
+  })
 }
 
 function onInit() {
-  nextTick(() => fitNow())
+  scheduleFit(0)
 }
 
+onNodesInitialized(() => {
+  scheduleFit(0)
+})
+
 watch(
-  () => [props.topology?.bots.length, props.topology?.conversations.length, props.topology?.knowledgeBases.length],
+  () => graph.value.nodes.map(n => n.id).join('|'),
   () => {
-    nextTick(() => fitNow())
+    scheduleFit(220)
   },
 )
+
+onMounted(() => {
+  const el = wrapRef.value
+  if (!el || typeof ResizeObserver === 'undefined') return
+  resizeObserver = new ResizeObserver((entries) => {
+    const rect = entries[0]?.contentRect
+    if (!rect) return
+    const w = Math.round(rect.width)
+    const h = Math.round(rect.height)
+    if (w < 80 || h < 80) return
+    if (Math.abs(w - lastW) > 12 || Math.abs(h - lastH) > 12) {
+      lastW = w
+      lastH = h
+      scheduleFit(0)
+    }
+  })
+  resizeObserver.observe(el)
+})
+
+onBeforeUnmount(() => {
+  clearScheduledFit()
+  resizeObserver?.disconnect()
+  resizeObserver = null
+})
 
 function onNodeClick(evt: NodeMouseEvent) {
   const node = evt.node
@@ -115,12 +177,16 @@ function onNodeClick(evt: NodeMouseEvent) {
   }
   if (data.kind === 'bot') {
     emit('focus', props.focusNodeId === node.id ? null : node.id)
+  } else if (data.kind === 'service') {
+    if (data.botId && !data.isVirtualDefault) {
+      emit('navigate', `/bots/${data.botId}/services/${data.rawId}`)
+    } else if (data.botId) {
+      emit('navigate', `/bots/${data.botId}/services`)
+    }
   } else if (data.kind === 'memory') {
     emit('navigate', '/memories')
   } else if (data.kind === 'kb') {
     emit('navigate', '/knowledge', { kb: data.rawId })
-  } else if (data.kind === 'model') {
-    emit('navigate', '/models')
   } else if (data.kind === 'conv') {
     emit('navigate', '/conversations', { id: data.rawId })
   }
@@ -178,10 +244,10 @@ defineExpose({ fitView: fitNow })
   border-radius: 50%;
 }
 .dot.conv { background: #38bdf8; }
+.dot.svc { background: #818cf8; }
 .dot.bot { background: #34d399; }
 .dot.mem { background: #e879f9; }
 .dot.kb { background: #34d399; box-shadow: 0 0 6px #34d399; }
-.dot.model { background: #818cf8; }
 
 .topo-btn {
   padding: 2px 9px;

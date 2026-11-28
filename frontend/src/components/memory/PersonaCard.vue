@@ -167,7 +167,7 @@ const tagGroups = computed(() => [
 </script>
 
 <style scoped>
-.persona { display: flex; flex-direction: column; gap: 18px; }
+.persona { display: flex; flex-direction: column; gap: 18px; container-type: inline-size; min-width: 0; max-width: 100%; overflow-x: hidden; }
 .persona-head { display: flex; flex-direction: column; gap: 6px; }
 .persona-summary { margin: 0; color: var(--text); font-size: 16px; font-weight: 600; line-height: 1.5; text-wrap: pretty; }
 .persona-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
@@ -215,6 +215,15 @@ const tagGroups = computed(() => [
 .is-needs .tag { background: var(--warning-light); color: var(--warning); }
 .persona-foot { margin: 0; font-size: 12px; line-height: 1.6; }
 
+@container (max-width: 520px) {
+  .bigfive { grid-template-columns: 1fr; gap: 12px; }
+  .radar { max-width: 196px; justify-self: center; }
+  .two-col { grid-template-columns: 1fr; gap: 14px; }
+  .trait-row { grid-template-columns: minmax(76px, 1fr) minmax(56px, 1fr) 28px; gap: 8px; font-size: 12px; }
+  .trait-name { min-width: 0; }
+  .pole-row { grid-template-columns: 44px minmax(60px, 1fr) 44px; gap: 8px; font-size: 12px; }
+  .tag-groups { grid-template-columns: 1fr; gap: 12px; }
+}
 @media (max-width: 720px) { .bigfive, .two-col { grid-template-columns: 1fr; } .radar { max-width: 220px; justify-self: center; } }
 @media (prefers-reduced-motion: reduce) { .bar i, .pole-mark { transition: none; } }
 </style>

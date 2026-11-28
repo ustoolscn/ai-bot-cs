@@ -35,7 +35,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Plus, ArrowRight } from '@element-plus/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -44,7 +44,6 @@ import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import { useAdminEvents } from '@/composables/useAdminEvents'
 import { api } from '@/api'
 import { botServices, type BotService } from '@/api/support'
-import { animateStagger } from '@/utils/motion'
 import type { ModelProfile } from '@/types'
 
 const pageRef = ref<HTMLElement>()
@@ -57,8 +56,8 @@ const botName = ref('')
 const busy = ref(true)
 const error = ref('')
 
-async function load() {
-  busy.value = true
+async function load(background: unknown = false) {
+  if (background !== true) busy.value = true
   error.value = ''
   try {
     const [list, bots, profiles] = await Promise.all([botServices(props.botId).list(), api.bots.list(), api.models.list()])
@@ -67,11 +66,11 @@ async function load() {
     botName.value = bots.find(b => b.id === props.botId)?.name || ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
-  } finally { busy.value = false; nextTick(() => animateStagger(pageRef.value)) }
+  } finally { busy.value = false }
 }
 function open(id: string) { router.push({ name: 'bot-service', params: { id: props.botId, serviceId: id } }) }
-watch(() => props.botId, load, { immediate: true })
-useAdminEvents(['model_profiles', 'bot_services', 'bots'], load)
+watch(() => props.botId, () => { void load() }, { immediate: true })
+useAdminEvents(['model_profiles', 'bot_services', 'bots'], () => { void load(true) })
 </script>
 
 <style scoped>

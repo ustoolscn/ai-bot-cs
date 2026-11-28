@@ -82,7 +82,57 @@ func (a *App) processMaintenance(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, "DELETE FROM messages WHERE created_at<$1", cutoff); err != nil {
+	// 失败的入站/出站消息不被自动定时清理，保留供排查或人工手动删除。
+	if _, err = tx.Exec(ctx, `WITH failed_inbound AS (
+		SELECT m.id, m.conversation_id, m.platform_message_id
+		FROM messages m
+		LEFT JOIN inbox_tasks t ON t.message_id = m.id
+		WHERE m.direction = 'inbound' AND (
+			m.status = 'failed'
+			OR t.status = 'failed'
+			OR EXISTS (SELECT 1 FROM agent_runs ar WHERE ar.message_id = m.id AND ar.status = 'failed')
+			OR (
+				COALESCE(m.platform_message_id, '') <> ''
+				AND EXISTS (
+					SELECT 1
+					FROM messages om
+					LEFT JOIN outbox_tasks ot ON ot.message_id = om.id
+					WHERE om.conversation_id = m.conversation_id
+						AND om.direction = 'outbound'
+						AND om.event_type <> 'PROCESSING_ACK'
+						AND om.status <> 'merged'
+						AND om.reply_to_message_id = m.platform_message_id
+						AND (
+							COALESCE(ot.status, om.status) = 'failed'
+							OR (
+								COALESCE(ot.status, om.status) = 'expired'
+								AND COALESCE(ot.last_error, '') NOT IN ('blacklisted or excluded', 'operator removed')
+							)
+						)
+				)
+			)
+		)
+	),
+	protected_ids AS (
+		SELECT id FROM failed_inbound
+		UNION
+		SELECT om.id
+		FROM messages om
+		JOIN failed_inbound fi
+			ON om.conversation_id = fi.conversation_id
+			AND COALESCE(fi.platform_message_id, '') <> ''
+			AND om.reply_to_message_id = fi.platform_message_id
+		UNION
+		SELECT om.id
+		FROM messages om
+		LEFT JOIN outbox_tasks ot ON ot.message_id = om.id
+		WHERE om.status = 'failed'
+			OR ot.status = 'failed'
+			OR (ot.status = 'expired' AND COALESCE(ot.last_error, '') NOT IN ('blacklisted or excluded', 'operator removed'))
+	)
+	DELETE FROM messages
+	WHERE created_at < $1
+		AND id NOT IN (SELECT id FROM protected_ids)`, cutoff); err != nil {
 		return fmt.Errorf("清理过期消息失败: %w", err)
 	}
 	if _, err = tx.Exec(ctx, "DELETE FROM webhook_events WHERE created_at<$1", cutoff); err != nil {

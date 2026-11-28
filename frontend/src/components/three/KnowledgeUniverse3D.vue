@@ -1,5 +1,5 @@
 <template>
-  <div ref="containerRef" class="universe-3d" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @mouseleave="hoveredMeta = null">
+  <div ref="containerRef" class="universe-3d" @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @mouseleave="clearHover">
     <div ref="canvasHostRef" class="webgl-host" />
 
     <!-- 3D -> 2D 全息浮标层 -->
@@ -8,23 +8,41 @@
         v-for="lbl in hudLabels"
         :key="lbl.key"
         class="hud-tag"
-        :class="[`kind-${lbl.kind}`, { 'is-hit': lbl.isHit, 'is-selected': lbl.isSelected }]"
-        :style="{ transform: `translate3d(${lbl.x}px, ${lbl.y}px, 0) translate(-50%, -135%)` }"
+        :class="[
+          `kind-${lbl.kind}`,
+          {
+            'is-hit': lbl.isHit,
+            'is-selected': lbl.isSelected,
+            'is-hovered': lbl.isHovered,
+            'is-clickable': lbl.kind === 'cluster',
+            'has-pin': lbl.showPin,
+          },
+        ]"
+        :style="{
+          transform: lbl.showPin
+            ? `translate3d(${lbl.x}px, ${lbl.y}px, 0) translate(-50%, calc(-100% - 14px))`
+            : `translate3d(${lbl.x}px, ${lbl.y}px, 0) translate(-50%, -135%)`,
+        }"
+        @pointerdown.stop
+        @click.stop="onHudTagClick(lbl)"
       >
         <i class="dot" />
         <span class="txt">{{ lbl.text }}</span>
         <em v-if="lbl.score" class="score">{{ Math.round(lbl.score * 100) }}%</em>
+        <span v-if="lbl.showPin" class="hud-pin" />
       </div>
     </div>
 
-    <!-- 悬停节点精简浮卡 -->
+    <!-- 悬停节点详情浮卡 -->
     <div v-if="hoveredMeta" class="hover-card" :style="{ left: hoverScreen.x + 'px', top: hoverScreen.y + 'px' }">
       <div class="hover-head">
-        <span class="hover-kind">{{ kindText(hoveredMeta.kind) }}</span>
+        <span class="hover-kind" :class="`kind-${hoveredMeta.kind}`">{{ hoveredMeta.badge || kindText(hoveredMeta.kind) }}</span>
+        <span v-if="hoveredMeta.clusterLabel" class="hover-cluster">{{ hoveredMeta.clusterLabel }}</span>
         <strong>{{ hoveredMeta.title }}</strong>
       </div>
       <small>{{ hoveredMeta.sub }}</small>
       <p v-if="hoveredMeta.snippet">{{ hoveredMeta.snippet }}</p>
+      <span v-if="hoveredMeta.selection" class="hover-tip">点击在右侧查看完整原文与上下文</span>
     </div>
 
     <!-- 3D 宇宙为空时提示 -->
@@ -72,8 +90,12 @@ interface InteractiveMeta {
   title: string
   sub: string
   snippet?: string
+  badge?: string
+  clusterLabel?: string
   colorHex: number
   baseScale: number
+  baseEmissive?: number
+  raycastable?: boolean
   worldPos: THREE.Vector3
   selection?: KnowledgeInspectorSelection
   tabTarget?: 'documents' | 'entries' | 'candidates' | 'gaps' | 'feedback'
@@ -84,6 +106,7 @@ interface InteractiveMeta {
   priority: number
   mesh: THREE.Object3D
   material?: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial
+  wireMat?: THREE.LineBasicMaterial
 }
 
 interface HudLabel {
@@ -95,6 +118,9 @@ interface HudLabel {
   score?: number
   isHit: boolean
   isSelected: boolean
+  isHovered?: boolean
+  clusterId?: number
+  showPin?: boolean
 }
 
 interface CurveTraveler {
@@ -123,6 +149,8 @@ let bloomPass: UnrealBloomPass | null = null
 let scene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
+let mainLight: THREE.PointLight | null = null
+let fillLight: THREE.PointLight | null = null
 let resizeObserver: ResizeObserver | null = null
 let rafId = 0
 
@@ -222,7 +250,7 @@ function flyCameraTo(target: THREE.Vector3, offset: THREE.Vector3, duration = 0.
 
 function defaultCameraPreset(mode: 'galaxy' | 'semantic' | 'city'): { target: THREE.Vector3; offset: THREE.Vector3 } {
   if (mode === 'semantic') return { target: new THREE.Vector3(0, 0, 0), offset: new THREE.Vector3(0, 20, 62) }
-  if (mode === 'city') return { target: new THREE.Vector3(0, 2, 0), offset: new THREE.Vector3(34, 30, 44) }
+  if (mode === 'city') return { target: new THREE.Vector3(0, 2, 0), offset: new THREE.Vector3(40, 36, 52) }
   return { target: new THREE.Vector3(0, 0, 0), offset: new THREE.Vector3(0, 22, 54) }
 }
 
@@ -261,7 +289,9 @@ defineExpose({ resetCamera, focusCluster, focusHit })
 function registerMeta(meta: InteractiveMeta) {
   meta.mesh.userData.meta = meta
   interactiveMetas.push(meta)
-  interactiveMeshes.push(meta.mesh)
+  if (meta.raycastable !== false) {
+    interactiveMeshes.push(meta.mesh)
+  }
 }
 
 function createCurveLine(p1: THREE.Vector3, p2: THREE.Vector3, arcHeight: number, colorHex: number, opacity: number, withTraveler = false) {
@@ -350,7 +380,7 @@ function buildGalaxyScene() {
     const colorHex = isFailed ? 0xf87171 : isBusy ? 0xfbbf24 : 0x38bdf8
     const scale = 0.75 + Math.min(0.85, Math.sqrt(Math.max(doc.chunkCount, 1)) * 0.16)
     const mat = trackMode(new THREE.MeshStandardMaterial({
-      color: colorHex, emissive: colorHex, emissiveIntensity: 1.15, roughness: 0.25, metalness: 0.3,
+      color: colorHex, emissive: colorHex, emissiveIntensity: 0.78, roughness: 0.25, metalness: 0.3,
     }))
     const mesh = new THREE.Mesh(docGeo, mat)
     mesh.position.copy(pos)
@@ -368,6 +398,7 @@ function buildGalaxyScene() {
       snippet: doc.preview || doc.lastError,
       colorHex,
       baseScale: scale,
+      baseEmissive: 0.78,
       worldPos: pos,
       selection: { type: 'document', id: doc.id },
       sourceDocId: doc.id,
@@ -388,7 +419,7 @@ function buildGalaxyScene() {
     const colorHex = bad ? 0xf87171 : 0x34d399
     const scale = 0.72 + Math.min(0.8, Math.sqrt(entry.hitCount + 1) * 0.16)
     const mat = trackMode(new THREE.MeshStandardMaterial({
-      color: colorHex, emissive: colorHex, emissiveIntensity: 1.1, roughness: 0.25,
+      color: colorHex, emissive: colorHex, emissiveIntensity: 0.78, roughness: 0.25,
     }))
     const mesh = new THREE.Mesh(entryGeo, mat)
     mesh.position.copy(pos)
@@ -406,6 +437,7 @@ function buildGalaxyScene() {
       snippet: entry.answer,
       colorHex,
       baseScale: scale,
+      baseEmissive: 0.78,
       worldPos: pos,
       selection: { type: 'entry', id: entry.id },
       sourceEntryId: entry.id,
@@ -472,7 +504,7 @@ function buildSemanticScene() {
   if (!modeGroup) return
   const { mapData } = props
 
-  // 1. 聚类柔光星云球体
+  // 1. 聚类柔光星云球体（不参与前景射线阻挡，避免遮挡内部切片节点）
   for (const cl of mapData.clusters) {
     const colorHex = clusterPalette[((cl.colorIndex % clusterPalette.length) + clusterPalette.length) % clusterPalette.length]
     const cx = cl.x * 42
@@ -483,7 +515,7 @@ function buildSemanticScene() {
 
     const cloudGeo = trackMode(new THREE.SphereGeometry(rad, 24, 24))
     const cloudMat = trackMode(new THREE.MeshBasicMaterial({
-      color: colorHex, transparent: true, opacity: dimmed ? 0.015 : 0.085, blending: THREE.AdditiveBlending, depthWrite: false,
+      color: colorHex, transparent: true, opacity: dimmed ? 0.01 : 0.052, blending: THREE.AdditiveBlending, depthWrite: false,
     }))
     const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat)
     cloudMesh.position.set(cx, cy, cz)
@@ -491,7 +523,7 @@ function buildSemanticScene() {
 
     const shellGeo = trackMode(new THREE.SphereGeometry(rad, 14, 14))
     const shellMat = trackMode(new THREE.MeshBasicMaterial({
-      color: colorHex, wireframe: true, transparent: true, opacity: dimmed ? 0.02 : 0.11,
+      color: colorHex, wireframe: true, transparent: true, opacity: dimmed ? 0.015 : 0.072, depthWrite: false,
     }))
     const shell = new THREE.Mesh(shellGeo, shellMat)
     shell.position.set(cx, cy, cz)
@@ -504,7 +536,8 @@ function buildSemanticScene() {
       sub: `${cl.count} 个知识切片`,
       colorHex,
       baseScale: 1,
-      worldPos: new THREE.Vector3(cx, cy + rad * 0.55, cz),
+      raycastable: false,
+      worldPos: new THREE.Vector3(cx, cy + rad * 0.58, cz),
       clusterId: cl.id,
       priority: 75,
       mesh: shell,
@@ -513,9 +546,9 @@ function buildSemanticScene() {
   }
 
   // 2. 三维语义坐标节点
-  const docGeo = trackMode(new THREE.SphereGeometry(0.75, 14, 14))
-  const entryGeo = trackMode(new THREE.OctahedronGeometry(0.9, 0))
-  const gapGeo = trackMode(new THREE.TorusGeometry(0.85, 0.25, 8, 22))
+  const docGeo = trackMode(new THREE.SphereGeometry(0.92, 16, 16))
+  const entryGeo = trackMode(new THREE.OctahedronGeometry(1.05, 0))
+  const gapGeo = trackMode(new THREE.TorusGeometry(0.95, 0.28, 8, 22))
   const clusterPoints = new Map<number, THREE.Vector3[]>()
 
   mapData.points.forEach((pt, idx) => {
@@ -525,15 +558,16 @@ function buildSemanticScene() {
       : clusterPalette[((cl ? cl.colorIndex : pt.clusterId) % clusterPalette.length + clusterPalette.length) % clusterPalette.length]
     const pos = new THREE.Vector3(pt.x * 42, pt.y * 30, (pt.z ?? 0) * 40)
     const dimmed = props.clusterFilter !== null && props.clusterFilter !== pt.clusterId
-    const scale = pt.kind === 'entry' ? 0.9 + Math.min(0.65, Math.sqrt(pt.hitCount) * 0.14) : 0.85
+    const scale = pt.kind === 'entry' ? 0.96 + Math.min(0.65, Math.sqrt(pt.hitCount) * 0.14) : 0.92
+    const baseEmissive = dimmed ? 0.16 : 0.72
 
     const mat = trackMode(new THREE.MeshStandardMaterial({
       color: colorHex,
       emissive: colorHex,
-      emissiveIntensity: dimmed ? 0.2 : 1.2,
+      emissiveIntensity: baseEmissive,
       transparent: dimmed,
-      opacity: dimmed ? 0.25 : 1,
-      roughness: 0.25,
+      opacity: dimmed ? 0.28 : 1,
+      roughness: 0.28,
     }))
     const geo = pt.kind === 'entry' ? entryGeo : pt.kind === 'gap' ? gapGeo : docGeo
     const mesh = new THREE.Mesh(geo, mat)
@@ -547,14 +581,24 @@ function buildSemanticScene() {
       if (bucket.length < 35) { bucket.push(pos); clusterPoints.set(pt.clusterId, bucket) }
     }
 
+    const badge = pt.kind === 'entry' ? '标准问答' : pt.kind === 'gap' ? '知识缺口' : '文档切片'
+    const sub = pt.kind === 'entry'
+      ? `标准问答 · 命中 ${pt.hitCount} 次 · 好评 ${pt.helpfulCount}`
+      : pt.kind === 'gap'
+        ? `待补全问题 · 累计出现 ${pt.hitCount} 次`
+        : `来源文档 · 切片 #${pt.chunkIndex + 1}`
+
     registerMeta({
       key: `pt:${pt.id}`,
       kind: 'point',
       title: pt.title,
-      sub: pt.kind === 'entry' ? `问答 · 命中 ${pt.hitCount}` : pt.kind === 'gap' ? `缺口 · ${pt.hitCount} 次` : `文档切片 #${pt.chunkIndex + 1}`,
-      snippet: pt.snippet,
+      badge,
+      clusterLabel: cl?.label || '',
+      sub,
+      snippet: pt.snippet || '暂无正文摘要',
       colorHex,
       baseScale: scale,
+      baseEmissive,
       worldPos: pos,
       selection: { type: 'point', point: pt },
       pointId: pt.id,
@@ -643,9 +687,10 @@ function buildCityScene() {
   }
 
   const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(list.length, 1))))
-  const spacing = 5.4
+  const spacing = 7.4
   const baseY = -6
-  const boxGeo = trackMode(new THREE.BoxGeometry(3.2, 1, 3.2))
+  const boxGeo = trackMode(new THREE.BoxGeometry(3.0, 1, 3.0))
+  const capGeo = trackMode(new THREE.BoxGeometry(3.04, 0.22, 3.04))
   const edgeGeo = trackMode(new THREE.EdgesGeometry(boxGeo))
 
   list.forEach((item, idx) => {
@@ -658,14 +703,21 @@ function buildCityScene() {
     group.position.set(x, baseY, z)
 
     const mat = trackMode(new THREE.MeshStandardMaterial({
-      color: item.colorHex, emissive: item.colorHex, emissiveIntensity: 0.75, transparent: true, opacity: 0.85, roughness: 0.2,
+      color: item.colorHex, emissive: item.colorHex, emissiveIntensity: 0.14, transparent: true, opacity: 0.94, roughness: 0.52, metalness: 0.22,
     }))
     const bar = new THREE.Mesh(boxGeo, mat)
     bar.position.y = item.height / 2
     bar.scale.y = item.height
     group.add(bar)
 
-    const wireMat = trackMode(new THREE.LineBasicMaterial({ color: item.colorHex, transparent: true, opacity: 0.9 }))
+    const capMat = trackMode(new THREE.MeshStandardMaterial({
+      color: item.colorHex, emissive: item.colorHex, emissiveIntensity: 0.34, roughness: 0.3, metalness: 0.15,
+    }))
+    const cap = new THREE.Mesh(capGeo, capMat)
+    cap.position.y = item.height + 0.11
+    group.add(cap)
+
+    const wireMat = trackMode(new THREE.LineBasicMaterial({ color: item.colorHex, transparent: true, opacity: 0.3 }))
     const wire = new THREE.LineSegments(edgeGeo, wireMat)
     bar.add(wire)
 
@@ -677,19 +729,49 @@ function buildCityScene() {
       key: item.key,
       kind: item.kind,
       title: item.title,
+      badge: item.kind === 'document' ? '知识文档' : '标准问答',
       sub: item.sub,
       snippet: item.snippet,
       colorHex: item.colorHex,
       baseScale: 1,
-      worldPos: new THREE.Vector3(x, baseY + item.height, z),
+      baseEmissive: 0.14,
+      worldPos: new THREE.Vector3(x, baseY + item.height + 0.15, z),
       selection: item.selection,
       sourceDocId: item.sourceDocId,
       sourceEntryId: item.sourceEntryId,
       priority: item.priority,
       mesh: bar,
       material: mat,
+      wireMat,
     })
   })
+}
+
+function applyModeLighting(mode: 'galaxy' | 'semantic' | 'city') {
+  if (bloomPass) {
+    if (mode === 'city') {
+      bloomPass.strength = 0.16
+      bloomPass.radius = 0.25
+      bloomPass.threshold = 0.88
+    } else if (mode === 'semantic') {
+      bloomPass.strength = 0.42
+      bloomPass.radius = 0.4
+      bloomPass.threshold = 0.52
+    } else {
+      bloomPass.strength = 0.58
+      bloomPass.radius = 0.45
+      bloomPass.threshold = 0.42
+    }
+  }
+  if (renderer) {
+    renderer.toneMappingExposure = mode === 'city' ? 1.0 : mode === 'semantic' ? 1.08 : 1.12
+  }
+  if (mainLight) {
+    mainLight.intensity = mode === 'city' ? 38 : mode === 'semantic' ? 55 : 65
+  }
+  if (fillLight) {
+    fillLight.intensity = mode === 'city' ? 24 : mode === 'semantic' ? 35 : 40
+  }
 }
 
 function rebuildModeScene(shouldFlyDefault = false) {
@@ -700,6 +782,7 @@ function rebuildModeScene(shouldFlyDefault = false) {
   travelers = []
   hoveredMeta.value = null
   disposeGroup(modeGroup, modeDisposables)
+  applyModeLighting(props.mode)
 
   if (props.mode === 'galaxy') buildGalaxyScene()
   else if (props.mode === 'semantic') buildSemanticScene()
@@ -714,23 +797,62 @@ function rebuildModeScene(shouldFlyDefault = false) {
   if (shouldFlyDefault) resetCamera()
 }
 
+function syncMetaVisualState(m: InteractiveMeta) {
+  const mat = m.material
+  const city = props.mode === 'city'
+  const hits = props.searchHits
+  const isSel = isMetaSelected(m)
+  const isHover = hoveredMeta.value?.key === m.key
+  const sc = hitScoreForMeta(m)
+
+  if (mat && 'emissiveIntensity' in mat) {
+    if (hits.length) {
+      mat.emissiveIntensity = sc !== undefined ? (city ? 0.68 : 1.65) : isHover ? (city ? 0.42 : 1.2) : (city ? 0.05 : 0.18)
+    } else if (isSel) {
+      mat.emissiveIntensity = city ? 0.55 : 1.55
+    } else if (isHover) {
+      mat.emissiveIntensity = city ? 0.42 : 1.25
+    } else {
+      mat.emissiveIntensity = m.baseEmissive ?? (city ? 0.14 : 0.78)
+    }
+  }
+  if (m.wireMat) {
+    m.wireMat.opacity = isSel || sc !== undefined ? 0.85 : isHover ? 0.72 : 0.3
+  }
+}
+
+function syncHoverVisual(prev: InteractiveMeta | null, next: InteractiveMeta | null) {
+  if (prev?.key === next?.key) return
+  if (prev) {
+    if (props.mode !== 'city' && prev.kind !== 'cluster') {
+      gsap.to(prev.mesh.scale, { x: prev.baseScale, y: prev.baseScale, z: prev.baseScale, duration: 0.18, overwrite: 'auto' })
+    }
+    syncMetaVisualState(prev)
+  }
+  if (next) {
+    if (props.mode !== 'city' && next.kind !== 'cluster') {
+      const targetScale = next.baseScale * 1.38
+      gsap.to(next.mesh.scale, { x: targetScale, y: targetScale, z: targetScale, duration: 0.18, overwrite: 'auto' })
+    }
+    syncMetaVisualState(next)
+  }
+}
+
+function clearHover() {
+  const prev = hoveredMeta.value
+  hoveredMeta.value = null
+  syncHoverVisual(prev, null)
+}
+
 function rebuildProbeLayer(shouldFly = true) {
   if (!probeGroup) return
   probeWaves = []
   disposeGroup(probeGroup, probeDisposables)
 
   const hits = props.searchHits
-  // 还原所有节点的发光状态
+  // 按当前模式与交互状态刷新节点自发光与边框透明度
   for (const m of interactiveMetas) {
-    const mat = m.material
-    if (!mat || !('emissiveIntensity' in mat)) continue
-    const isSel = isMetaSelected(m)
-    const sc = hitScoreForMeta(m)
-    if (hits.length) {
-      mat.emissiveIntensity = sc !== undefined ? 2.4 : 0.25
-    } else {
-      mat.emissiveIntensity = isSel ? 2.1 : 1.15
-    }
+    syncMetaVisualState(m)
   }
   if (!hits.length) return
 
@@ -788,40 +910,72 @@ function updateHudProjection() {
   const height = container.clientHeight
   if (!width || !height) return
 
-  const candidates: Array<{ meta: InteractiveMeta; x: number; y: number; score?: number; isHit: boolean; isSelected: boolean; rank: number }> = []
+  const hoveredKey = hoveredMeta.value?.key
+  const isCity = props.mode === 'city'
+  const candidates: Array<{
+    meta: InteractiveMeta
+    x: number
+    y: number
+    score?: number
+    isHit: boolean
+    isSelected: boolean
+    isHovered: boolean
+    rank: number
+  }> = []
+
   for (const m of interactiveMetas) {
-    if (props.mode === 'semantic' && m.kind === 'point' && !hitScoreForMeta(m) && !isMetaSelected(m) && hoveredMeta.value?.key !== m.key) {
+    const score = hitScoreForMeta(m)
+    const isHit = score !== undefined
+    const isSelected = isMetaSelected(m)
+    const isHover = hoveredKey === m.key
+
+    if (props.mode === 'semantic' && m.kind === 'point' && !isHit && !isSelected && !isHover) {
       continue
     }
+    if (isCity && hoveredKey && !isHit && !isSelected && !isHover) {
+      continue
+    }
+
     projVec.copy(m.worldPos).project(camera)
     if (projVec.z > 1 || projVec.z < -1) continue
     const x = (projVec.x * 0.5 + 0.5) * width
     const y = (-projVec.y * 0.5 + 0.5) * height
     if (x < 40 || x > width - 40 || y < 50 || y > height - 70) continue
 
-    const score = hitScoreForMeta(m)
-    const isHit = score !== undefined
-    const isSelected = isMetaSelected(m)
-    const isHover = hoveredMeta.value?.key === m.key
-    const rank = m.priority + (isHit ? 200 : 0) + (isSelected ? 300 : 0) + (isHover ? 400 : 0)
-    candidates.push({ meta: m, x, y, score, isHit, isSelected, rank })
+    const rank = m.priority + (isHit ? 200 : 0) + (isSelected ? 300 : 0) + (isHover ? 500 : 0)
+    candidates.push({ meta: m, x, y, score, isHit, isSelected, isHovered: isHover, rank })
   }
 
   candidates.sort((a, b) => b.rank - a.rank)
   const placed: HudLabel[] = []
+  let extraCityCount = 0
+  const maxTotal = isCity ? 8 : 16
+  const minGapX = isCity ? 175 : 110
+  const minGapY = isCity ? 50 : 30
+
   for (const c of candidates) {
-    if (placed.length >= 16) break
-    const overlaps = placed.some(p => Math.abs(p.x - c.x) < 110 && Math.abs(p.y - c.y) < 30)
-    if (overlaps && !c.isHit && !c.isSelected && hoveredMeta.value?.key !== c.meta.key) continue
+    if (placed.length >= maxTotal) break
+    const isPinned = c.isHit || c.isSelected || c.isHovered
+    if (isCity && !isPinned) {
+      if (extraCityCount >= 4) continue
+    }
+    const overlaps = placed.some(p => Math.abs(p.x - c.x) < minGapX && Math.abs(p.y - c.y) < minGapY)
+    if (overlaps && !isPinned) continue
+    if (isCity && !isPinned) extraCityCount++
+
+    const maxChars = isCity ? 12 : 14
     placed.push({
       key: c.meta.key,
       kind: c.meta.kind,
-      text: c.meta.title.length > 14 ? c.meta.title.slice(0, 14) + '…' : c.meta.title,
+      text: c.meta.title.length > maxChars ? c.meta.title.slice(0, maxChars) + '…' : c.meta.title,
       x: Math.round(c.x),
       y: Math.round(c.y),
       score: c.score,
       isHit: c.isHit,
       isSelected: c.isSelected,
+      isHovered: c.isHovered,
+      clusterId: c.meta.clusterId,
+      showPin: isCity,
     })
   }
   hudLabels.value = placed
@@ -836,7 +990,17 @@ function updatePointerRay(e: PointerEvent): InteractiveMeta | null {
   raycaster.setFromCamera(pointerNDC, camera)
   const hits = raycaster.intersectObjects(interactiveMeshes, false)
   if (!hits.length) return null
+  for (const h of hits) {
+    const meta = h.object.userData?.meta as InteractiveMeta | undefined
+    if (meta && meta.kind !== 'cluster') return meta
+  }
   return (hits[0].object.userData?.meta as InteractiveMeta) || null
+}
+
+function onHudTagClick(lbl: HudLabel) {
+  if (lbl.kind === 'cluster' && lbl.clusterId !== undefined) {
+    focusCluster(lbl.clusterId)
+  }
 }
 
 function onPointerDown(e: PointerEvent) {
@@ -848,14 +1012,16 @@ function onPointerMove(e: PointerEvent) {
     dragOrigin.moved = true
   }
   const hit = updatePointerRay(e)
+  const prev = hoveredMeta.value
   hoveredMeta.value = hit
+  syncHoverVisual(prev, hit)
   const container = containerRef.value
   if (container) {
     container.style.cursor = hit ? 'pointer' : 'grab'
     if (hit) {
       const rect = container.getBoundingClientRect()
-      hoverScreen.x = Math.min(rect.width - 280, Math.max(16, e.clientX - rect.left + 16))
-      hoverScreen.y = Math.min(rect.height - 150, Math.max(16, e.clientY - rect.top + 16))
+      hoverScreen.x = Math.min(rect.width - 336, Math.max(16, e.clientX - rect.left + 16))
+      hoverScreen.y = Math.min(rect.height - 210, Math.max(16, e.clientY - rect.top + 16))
     }
   }
 }
@@ -940,11 +1106,11 @@ onMounted(() => {
   composer.addPass(new OutputPass())
 
   // 灯光
-  scene.add(new THREE.AmbientLight(0x94a3b8, 0.85))
-  const mainLight = new THREE.PointLight(0x38bdf8, 80, 120, 1.5)
+  scene.add(new THREE.AmbientLight(0x94a3b8, 0.9))
+  mainLight = new THREE.PointLight(0x38bdf8, 65, 130, 1.45)
   mainLight.position.set(0, 18, 12)
   scene.add(mainLight)
-  const fillLight = new THREE.PointLight(0x818cf8, 50, 120, 1.5)
+  fillLight = new THREE.PointLight(0x818cf8, 40, 130, 1.45)
   fillLight.position.set(-20, -10, -18)
   scene.add(fillLight)
 
@@ -1042,6 +1208,8 @@ onBeforeUnmount(() => {
     renderer.dispose()
     renderer.domElement.remove()
   }
+  mainLight = null
+  fillLight = null
   renderer = null
   composer = null
   scene = null
@@ -1079,26 +1247,56 @@ onBeforeUnmount(() => {
 .hud-tag.kind-gap .dot { background: #fbbf24; }
 .hud-tag.kind-cluster .dot { background: #818cf8; }
 .hud-tag.kind-hub { border-color: rgba(56, 189, 248, 0.55); background: rgba(14, 26, 52, 0.88); font-weight: 600; color: #f0f9ff; }
-.hud-tag.is-hit, .hud-tag.is-selected { border-color: #38bdf8; background: rgba(14, 165, 233, 0.28); color: #ffffff; box-shadow: 0 0 14px rgba(56, 189, 248, 0.45); }
+.hud-tag.is-hit, .hud-tag.is-selected, .hud-tag.is-hovered { border-color: #38bdf8; background: rgba(14, 165, 233, 0.28); color: #ffffff; box-shadow: 0 0 14px rgba(56, 189, 248, 0.45); z-index: 4; }
+.hud-tag.is-clickable { pointer-events: auto; cursor: pointer; }
+.hud-tag.is-clickable:hover { border-color: #a5b4fc; background: rgba(99, 102, 241, 0.28); }
 .hud-tag .score { font-style: normal; font-weight: 700; color: #7dd3fc; font-variant-numeric: tabular-nums; }
+.hud-tag .hud-pin {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: 14px;
+  background: linear-gradient(to bottom, rgba(125, 211, 252, 0.85), rgba(125, 211, 252, 0.25));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.hud-tag .hud-pin::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #7dd3fc;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.9);
+  transform: translateX(-50%);
+}
+.hud-tag.kind-entry .hud-pin { background: linear-gradient(to bottom, rgba(52, 211, 153, 0.85), rgba(52, 211, 153, 0.25)); }
+.hud-tag.kind-entry .hud-pin::after { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.9); }
 
 .hover-card {
   position: absolute;
   z-index: 6;
-  width: 264px;
-  padding: 10px 12px;
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  border-radius: 10px;
-  background: rgba(9, 15, 30, 0.92);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  width: 320px;
+  padding: 12px 14px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 12px;
+  background: rgba(9, 15, 30, 0.94);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(14px);
   pointer-events: none;
 }
-.hover-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.hover-kind { flex: none; padding: 1px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; font-size: 10px; font-weight: 600; }
-.hover-head strong { color: #f1f5f9; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hover-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 5px; }
+.hover-kind { flex: none; padding: 2px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.18); color: #7dd3fc; font-size: 10px; font-weight: 600; }
+.hover-kind.kind-entry { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
+.hover-kind.kind-gap { background: rgba(251, 191, 36, 0.18); color: #fde68a; }
+.hover-cluster { flex: none; padding: 2px 6px; border-radius: 4px; background: rgba(129, 140, 248, 0.18); color: #c7d2fe; font-size: 10px; font-weight: 500; }
+.hover-head strong { flex-basis: 100%; color: #f8fafc; font-size: 13px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hover-card small { display: block; color: #94a3b8; font-size: 11px; }
-.hover-card p { margin: 6px 0 0; color: #cbd5e1; font-size: 12px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hover-card p { margin: 7px 0 0; color: #e2e8f0; font-size: 12px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.hover-tip { display: block; margin-top: 7px; color: #7dd3fc; font-size: 10px; opacity: 0.85; }
 
 .universe-empty {
   position: absolute;
