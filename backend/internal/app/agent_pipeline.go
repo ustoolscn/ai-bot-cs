@@ -591,6 +591,11 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		remainingDeadline = time.Until(*j.Deadline)
 	}
 	replyDelays := agent.ReplyDelays(replyParts, settings.Companion.Enabled && settings.Companion.DynamicTypingDelay, remainingDeadline)
+	var batchAt time.Time
+	if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&batchAt); err != nil {
+		_ = tx.Rollback(ctx)
+		return a.retryInbox(ctx, j, err)
+	}
 	for i, part := range replyParts {
 		if err != nil {
 			break
@@ -607,20 +612,21 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			mediaParts = []domain.ContentPart{*rt.statusImage}
 		}
 		partsJSON, _ := json.Marshal(mediaParts)
+		partAt := batchAt.Add(time.Duration(i) * time.Millisecond)
 		var outID string
-		err = tx.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,content,parts,reply_to_message_id,status,event_at,reply_deadline,contains_site_status,handoff_id) VALUES('qq',$1,$2,'outbound','AI_RESPONSE',$3,$4::jsonb,$5,'pending',now()+($6 * interval '1 millisecond'),$7,$9,(SELECT id FROM handoffs WHERE message_id=$8 ORDER BY created_at DESC LIMIT 1)) RETURNING id::text`, j.BotID, j.ConversationID, part, string(partsJSON), j.PlatformMessageID, i, j.Deadline, j.MessageID, containsStatus && (rt.statusMetricsUsed || i == 0)).Scan(&outID)
+		err = tx.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,content,parts,reply_to_message_id,status,event_at,created_at,reply_deadline,contains_site_status,handoff_id) VALUES('qq',$1,$2,'outbound','AI_RESPONSE',$3,$4::jsonb,$5,'pending',$6,$6,$7,$9,(SELECT id FROM handoffs WHERE message_id=$8 ORDER BY created_at DESC LIMIT 1)) RETURNING id::text`, j.BotID, j.ConversationID, part, string(partsJSON), j.PlatformMessageID, partAt, j.Deadline, j.MessageID, containsStatus && (rt.statusMetricsUsed || i == 0)).Scan(&outID)
 		if err == nil && faqMaterials {
-			_, err = tx.Exec(ctx, "UPDATE messages SET material_batch=$1,material_index=$2,created_at=clock_timestamp() WHERE id=$3", runID, i, outID)
+			_, err = tx.Exec(ctx, "UPDATE messages SET material_batch=$1,material_index=$2 WHERE id=$3", runID, i, outID)
 		}
 		if err == nil && i == 0 && rt.quoteTarget != "" {
 			_, err = tx.Exec(ctx, "UPDATE messages SET qq_quote_target=$2 WHERE id=$1", outID, rt.quoteTarget)
 		}
 		if err == nil {
-			delayMs := int64(0)
+			delay := time.Duration(0)
 			if i < len(replyDelays) {
-				delayMs = replyDelays[i].Milliseconds()
+				delay = replyDelays[i]
 			}
-			_, err = tx.Exec(ctx, "INSERT INTO outbox_tasks(message_id,msg_seq,next_attempt_at) VALUES($1,$2,now()+($3 * interval '1 millisecond'))", outID, firstSeq+i, delayMs)
+			_, err = tx.Exec(ctx, "INSERT INTO outbox_tasks(message_id,msg_seq,next_attempt_at,created_at) VALUES($1,$2,$3,$4)", outID, firstSeq+i, batchAt.Add(delay), partAt)
 		}
 	}
 	if err == nil && rt.isChimeIn {

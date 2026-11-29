@@ -103,3 +103,79 @@ func TestConversationWorkerIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimOutboxRespectsPartOrderWhenCreatedAtTies(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	for _, tc := range []struct {
+		name      string
+		part2Step string
+	}{
+		{name: "equal_created_at_ordered_by_event_at", part2Step: "1 millisecond"},
+		{name: "equal_timestamps_ordered_by_msg_seq", part2Step: "0 millisecond"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			pool := newIntegrationSchema(t, ctx, dsn)
+			a := App{db: pool, log: slog.Default()}
+
+			var botID, convID string
+			if err := pool.QueryRow(ctx, "INSERT INTO bots(name,app_id,app_secret_enc) VALUES('order-bot','order-app','enc') RETURNING id::text").Scan(&botID); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, "INSERT INTO conversations(channel,bot_id,type,platform_id) VALUES('qq',$1,'private','user-order') RETURNING id::text", botID).Scan(&convID); err != nil {
+				t.Fatal(err)
+			}
+
+			// Deliberately give part 2 a smaller UUID than part 1 so UUID tie-breaking would invert order.
+			const part1ID = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+			const part2ID = "00000000-0000-0000-0000-000000000001"
+			baseAt := time.Now().UTC().Add(-2 * time.Second)
+			if _, err := pool.Exec(ctx, `INSERT INTO messages(id,channel,bot_id,conversation_id,direction,event_type,content,reply_to_message_id,status,event_at,created_at)
+				VALUES($1,'qq',$2,$3,'outbound','AI_RESPONSE','第一段','inbound-1','pending',$4,$4),
+				      ($5,'qq',$2,$3,'outbound','AI_RESPONSE','第二段','inbound-1','pending',$4 + ($6::interval),$4)`,
+				part1ID, botID, convID, baseAt, part2ID, tc.part2Step); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO outbox_tasks(message_id,msg_seq,next_attempt_at,created_at)
+				VALUES($1,1,now()-interval '1 second',$2),
+				      ($3,2,now()+interval '1500 milliseconds',$2)`,
+				part1ID, baseAt, part2ID); err != nil {
+				t.Fatal(err)
+			}
+
+			firstJob, err := a.claimOutbox(ctx)
+			if err != nil {
+				t.Fatalf("claim part 1: %v", err)
+			}
+			if firstJob.MessageID != part1ID || firstJob.Sequence != 1 {
+				t.Fatalf("claimed %s (seq=%d) first, want %s (seq=1)", firstJob.MessageID, firstJob.Sequence, part1ID)
+			}
+
+			// While part 1 is still processing, part 2 must not be claimable even when due.
+			if _, err := pool.Exec(ctx, "UPDATE outbox_tasks SET next_attempt_at=now()-interval '1 millisecond' WHERE id=$1", firstJob.TaskID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, "UPDATE outbox_tasks SET next_attempt_at=now()-interval '1 millisecond' WHERE message_id=$1", part2ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.claimOutbox(ctx); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("expected part 2 blocked while part 1 is processing, got err=%v", err)
+			}
+
+			if _, err := pool.Exec(ctx, "UPDATE outbox_tasks SET status='sent' WHERE id=$1", firstJob.TaskID); err != nil {
+				t.Fatal(err)
+			}
+			secondJob, err := a.claimOutbox(ctx)
+			if err != nil {
+				t.Fatalf("claim part 2: %v", err)
+			}
+			if secondJob.MessageID != part2ID || secondJob.Sequence != 2 {
+				t.Fatalf("claimed %s (seq=%d) second, want %s (seq=2)", secondJob.MessageID, secondJob.Sequence, part2ID)
+			}
+		})
+	}
+}

@@ -531,8 +531,8 @@ func (a *App) claimOutbox(ctx context.Context) (outboxJob, error) {
 	err = tx.QueryRow(ctx, `SELECT t.id::text,m.id::text,m.bot_id::text,c.id::text,c.type,c.platform_id,COALESCE(m.reply_to_message_id,''),display_mentions(m,m.content),m.event_type,m.parts,b.app_id,b.app_secret_enc,t.msg_seq,t.attempts,m.reply_deadline,m.qq_send_payload,c.qq_extended_replies,m.material_batch IS NOT NULL FROM outbox_tasks t JOIN messages m ON m.id=t.message_id JOIN conversations c ON c.id=m.conversation_id JOIN bots b ON b.id=m.bot_id WHERE t.status='pending' AND t.next_attempt_at<=now()
     AND NOT EXISTS (SELECT FROM messages prior JOIN outbox_tasks pt ON pt.message_id=prior.id
       WHERE prior.conversation_id=c.id AND (pt.status='processing' OR
-        (pt.status='pending' AND (prior.created_at,prior.id)<(m.created_at,m.id))))
-	ORDER BY m.reply_deadline NULLS LAST,t.created_at FOR UPDATE OF c,t SKIP LOCKED LIMIT 1`).Scan(&j.TaskID, &j.MessageID, &j.BotID, &j.ConversationRecordID, &j.ConversationType, &j.ConversationID, &j.ReplyTo, &j.Text, &j.EventType, &partsRaw, &j.AppID, &j.SecretEnc, &j.Sequence, &j.Attempts, &j.Deadline, &j.Payload, &j.Extended, &j.MaterialBatch)
+        (pt.status='pending' AND (prior.created_at,prior.event_at,pt.msg_seq,prior.id)<(m.created_at,m.event_at,t.msg_seq,m.id))))
+	ORDER BY m.reply_deadline NULLS LAST,m.created_at,m.event_at,t.msg_seq,m.id FOR UPDATE OF c,t SKIP LOCKED LIMIT 1`).Scan(&j.TaskID, &j.MessageID, &j.BotID, &j.ConversationRecordID, &j.ConversationType, &j.ConversationID, &j.ReplyTo, &j.Text, &j.EventType, &partsRaw, &j.AppID, &j.SecretEnc, &j.Sequence, &j.Attempts, &j.Deadline, &j.Payload, &j.Extended, &j.MaterialBatch)
 	if err != nil {
 		return j, err
 	}

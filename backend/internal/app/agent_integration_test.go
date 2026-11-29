@@ -362,10 +362,16 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		}
 	}
 	checkedSegments := 0
+	lastSendSeq := 0
 	for _, payload := range mock.Sends() {
 		if payload["msg_id"] != "m3" || payload["msg_type"] != float64(2) {
 			continue
 		}
+		seq := int(payload["msg_seq"].(float64))
+		if seq != lastSendSeq+1 {
+			t.Fatalf("out-of-order QQ send for m3: got seq=%d after %d", seq, lastSendSeq)
+		}
+		lastSendSeq = seq
 		firstSegment := payload["msg_seq"] == float64(1)
 		markdown := payload["markdown"].(map[string]any)["content"].(string)
 		_, hasRef := payload["message_reference"]
@@ -393,16 +399,24 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 	if !strings.Contains(string(calls[1]), `inputPerMillionTokens\":14`) {
 		t.Fatalf("tool result not passed back: %s", calls[1])
 	}
-	rows, _ := pool.Query(ctx, `SELECT m.content,t.msg_seq FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.reply_to_message_id='m3' AND m.event_type='AI_RESPONSE' ORDER BY t.msg_seq`)
+	rows, _ := pool.Query(ctx, `SELECT m.content,t.msg_seq,m.created_at,m.event_at FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.reply_to_message_id='m3' AND m.event_type='AI_RESPONSE' ORDER BY t.msg_seq`)
 	var parts []string
 	expectSeq := 1
+	var prevCreatedAt, prevEventAt time.Time
 	for rows.Next() {
 		var content string
 		var seq int
-		_ = rows.Scan(&content, &seq)
+		var createdAt, eventAt time.Time
+		if err := rows.Scan(&content, &seq, &createdAt, &eventAt); err != nil {
+			t.Fatal(err)
+		}
 		if seq != expectSeq {
 			t.Fatalf("unexpected msg_seq %d", seq)
 		}
+		if expectSeq > 1 && (!createdAt.After(prevCreatedAt) || !eventAt.After(prevEventAt)) {
+			t.Fatalf("segment %d timestamps not strictly increasing: created=%v (prev %v), event=%v (prev %v)", seq, createdAt, prevCreatedAt, eventAt, prevEventAt)
+		}
+		prevCreatedAt, prevEventAt = createdAt, eventAt
 		expectSeq++
 		parts = append(parts, content)
 	}

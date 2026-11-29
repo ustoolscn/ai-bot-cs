@@ -161,9 +161,9 @@ func queueHumanMaterials(ctx context.Context, tx pgx.Tx, first string, parts []d
 			}
 		} else {
 			err = tx.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,sender_name,content,reply_to_message_id,status,reply_deadline,handoff_id,parts,material_batch,material_index,created_at,event_at)
- SELECT channel,bot_id,conversation_id,direction,event_type,sender_name,'',reply_to_message_id,'pending',reply_deadline,handoff_id,$2,id,$3,clock_timestamp(),clock_timestamp() FROM messages WHERE id=$1 RETURNING id::text`, first, []domain.ContentPart{part}, i).Scan(&id)
+ SELECT channel,bot_id,conversation_id,direction,event_type,sender_name,'',reply_to_message_id,'pending',reply_deadline,handoff_id,$2,id,$3::int,created_at+($3::int * interval '1 millisecond'),event_at+($3::int * interval '1 millisecond') FROM messages WHERE id=$1 RETURNING id::text`, first, []domain.ContentPart{part}, i).Scan(&id)
 			if err == nil {
-				_, err = tx.Exec(ctx, "INSERT INTO outbox_tasks(message_id,msg_seq) VALUES($1,$2)", id, used+i+1)
+				_, err = tx.Exec(ctx, "INSERT INTO outbox_tasks(message_id,msg_seq,created_at) SELECT id,$2,created_at FROM messages WHERE id=$1", id, used+i+1)
 			}
 		}
 		if err != nil {
