@@ -33,11 +33,24 @@ type rowQuerier interface {
 }
 
 func insertCandidate(ctx context.Context, db rowQuerier, kbID, question string, aliases []string, answer, source string, evidence any, confidence float64, img replyImage) (string, error) {
+	return insertCandidateWithMerge(ctx, db, kbID, question, aliases, answer, source, evidence, confidence, img, knowledgeReconcileResult{Action: "create"})
+}
+
+func insertCandidateWithMerge(ctx context.Context, db rowQuerier, kbID, question string, aliases []string, answer, source string, evidence any, confidence float64, img replyImage, merge knowledgeReconcileResult) (string, error) {
 	aj, _ := json.Marshal(cleanAliases(aliases))
 	ej, _ := json.Marshal(evidence)
 	var kb any
 	if kbID != "" {
 		kb = kbID
+	}
+	var target any
+	mergeAction := strings.TrimSpace(merge.Action)
+	if mergeAction != "update" {
+		mergeAction = "create"
+	} else if strings.TrimSpace(merge.TargetEntryID) != "" {
+		target = strings.TrimSpace(merge.TargetEntryID)
+	} else {
+		mergeAction = "create"
 	}
 	items, e := img.plan.resolve(nil)
 	if e != nil {
@@ -45,59 +58,101 @@ func insertCandidate(ctx context.Context, db rowQuerier, kbID, question string, 
 	}
 	meta, data := materialColumns(items)
 	var id string
-	err := db.QueryRow(ctx, `INSERT INTO knowledge_candidates(knowledge_base_id,question,aliases,answer,source,evidence,confidence,image_mime,image_data,material_meta,material_data) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,$11) RETURNING id::text`,
-		kb, strings.TrimSpace(question), string(aj), strings.TrimSpace(answer), source, string(ej), confidence, nullString(img.mime), img.data, meta, data).Scan(&id)
+	err := db.QueryRow(ctx, `INSERT INTO knowledge_candidates(knowledge_base_id,question,aliases,answer,source,evidence,confidence,image_mime,image_data,material_meta,material_data,target_entry_id,merge_action,merge_reason) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id::text`,
+		kb, strings.TrimSpace(question), string(aj), strings.TrimSpace(answer), source, string(ej), confidence, nullString(img.mime), img.data, meta, data, target, mergeAction, strings.TrimSpace(merge.Reason)).Scan(&id)
 	return id, err
 }
 
 // approveCandidate publishes a candidate and queues indexing in one transaction.
 func (a *App) approveCandidate(ctx context.Context, candidateID, kbID, question string, aliases []string, answer, reviewer, note string, replacement *replyImage) (string, error) {
+	return a.approveCandidateWithMerge(ctx, candidateID, kbID, question, aliases, answer, reviewer, note, replacement, "", "")
+}
+
+func (a *App) approveCandidateWithMerge(ctx context.Context, candidateID, kbID, question string, aliases []string, answer, reviewer, note string, replacement *replyImage, targetEntryID, mergeAction string) (string, error) {
 	tx, err := a.db.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	id, err := publishCandidate(ctx, tx, candidateID, kbID, question, aliases, answer, reviewer, note, replacement)
+	id, err := publishCandidate(ctx, tx, candidateID, kbID, question, aliases, answer, reviewer, note, replacement, targetEntryID, mergeAction)
 	if err != nil {
 		return "", err
 	}
 	return id, tx.Commit(ctx)
 }
 
-func publishCandidate(ctx context.Context, tx pgx.Tx, candidateID, kbID, question string, aliases []string, answer, reviewer, note string, replacement *replyImage) (string, error) {
+func publishCandidate(ctx context.Context, tx pgx.Tx, candidateID, kbID, question string, aliases []string, answer, reviewer, note string, replacement *replyImage, overrideTargetID, overrideMergeAction string) (string, error) {
 	if kbID == "" {
 		return "", fmt.Errorf("请选择要发布到的知识库")
 	}
-	var source string
+	var source, candMergeAction, candMergeReason string
+	var candTargetID *string
 	var evidence []byte
 	var img replyImage
-	if err := tx.QueryRow(ctx, "SELECT source,evidence FROM knowledge_candidates WHERE id=$1 AND status='pending' FOR UPDATE", candidateID).Scan(&source, &evidence); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT source,evidence,target_entry_id::text,merge_action,merge_reason FROM knowledge_candidates WHERE id=$1 AND status='pending' FOR UPDATE", candidateID).Scan(&source, &evidence, &candTargetID, &candMergeAction, &candMergeReason); err != nil {
 		return "", fmt.Errorf("候选不存在或已处理")
 	}
 	old, err := loadMaterials(ctx, tx, "knowledge_candidates", candidateID, false)
 	if err != nil {
 		return "", err
 	}
+	hasMaterialChange := false
 	if replacement == nil {
 		img = replyImage{plan: uploadedPlan(old)}
+		hasMaterialChange = len(old) > 0
 	} else if replacement.plan != nil {
 		items, err := replacement.plan.resolve(old)
 		if err != nil {
 			return "", err
 		}
 		img = replyImage{plan: uploadedPlan(items)}
+		hasMaterialChange = true
 	} else {
 		img = *replacement
+		hasMaterialChange = img.data != nil
 	}
-	entryID, err := insertEntry(ctx, tx, kbID, question, aliases, answer, source, evidence, reviewer, img)
-	if err != nil {
-		return "", err
+
+	effectiveAction := strings.TrimSpace(overrideMergeAction)
+	if effectiveAction == "" {
+		effectiveAction = strings.TrimSpace(candMergeAction)
+	}
+	effectiveTarget := strings.TrimSpace(overrideTargetID)
+	if effectiveTarget == "" && candTargetID != nil {
+		effectiveTarget = strings.TrimSpace(*candTargetID)
+	}
+
+	var entryID string
+	if effectiveAction != "create" && effectiveTarget != "" {
+		var overwriteImg *replyImage
+		if hasMaterialChange {
+			overwriteImg = &img
+		}
+		reason := firstNonEmpty(strings.TrimSpace(note), strings.TrimSpace(candMergeReason))
+		overwrittenID, found, err := overwriteEntry(ctx, tx, effectiveTarget, kbID, question, aliases, answer, source, evidence, reason, overwriteImg)
+		if err != nil {
+			return "", err
+		}
+		if found {
+			entryID = overwrittenID
+		}
+	}
+	if entryID == "" {
+		entryID, err = insertEntry(ctx, tx, kbID, question, aliases, answer, source, evidence, reviewer, img)
+		if err != nil {
+			return "", err
+		}
 	}
 	var rev any
 	if reviewer != "" {
 		rev = reviewer
 	}
-	_, err = tx.Exec(ctx, "UPDATE knowledge_candidates SET status='approved',entry_id=$1,knowledge_base_id=$2,review_note=$3,reviewed_by=$4,reviewed_at=now(),updated_at=now() WHERE id=$5", entryID, kbID, note, rev, candidateID)
+	var finalTarget any
+	if effectiveAction != "create" && effectiveTarget != "" {
+		finalTarget = effectiveTarget
+	} else {
+		effectiveAction = "create"
+	}
+	_, err = tx.Exec(ctx, "UPDATE knowledge_candidates SET status='approved',entry_id=$1,knowledge_base_id=$2,target_entry_id=$3,merge_action=$4,review_note=$5,reviewed_by=$6,reviewed_at=now(),updated_at=now() WHERE id=$7", entryID, kbID, finalTarget, effectiveAction, note, rev, candidateID)
 	if err != nil {
 		return "", err
 	}
@@ -149,8 +204,8 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kbID, question string, aliases 
 
 func (a *App) listCandidates(c *gin.Context) {
 	status := c.DefaultQuery("status", "pending")
-	queryList(c, a, `SELECT k.id::text,`+materialListSQL("k", "candidates")+` AS materials,k.image_data IS NOT NULL AS "hasImage",CASE WHEN k.image_data IS NOT NULL THEN '/api/knowledge/candidates/'||k.id::text||'/image' END AS "imageUrl",k.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",k.question,k.aliases,k.answer,k.source,k.evidence,k.confidence,k.status,k.entry_id::text AS "entryId",k.review_note AS "reviewNote",k.created_at AS "createdAt",k.reviewed_at AS "reviewedAt"
-		FROM knowledge_candidates k LEFT JOIN knowledge_bases kb ON kb.id=k.knowledge_base_id WHERE ($1='all' OR k.status=$1) AND ($2='' OR k.evidence @> jsonb_build_array(jsonb_build_object('conversationId',$2::text))) ORDER BY k.created_at DESC LIMIT 300`, status, c.Query("conversationId"))
+	queryList(c, a, `SELECT k.id::text,`+materialListSQL("k", "candidates")+` AS materials,k.image_data IS NOT NULL AS "hasImage",CASE WHEN k.image_data IS NOT NULL THEN '/api/knowledge/candidates/'||k.id::text||'/image' END AS "imageUrl",k.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",k.question,k.aliases,k.answer,k.source,k.evidence,k.confidence,k.status,k.entry_id::text AS "entryId",k.target_entry_id::text AS "targetEntryId",k.merge_action AS "mergeAction",k.merge_reason AS "mergeReason",COALESCE(te.question,'') AS "targetQuestion",COALESCE(te.answer,'') AS "targetAnswer",te.updated_at AS "targetUpdatedAt",k.review_note AS "reviewNote",k.created_at AS "createdAt",k.reviewed_at AS "reviewedAt"
+		FROM knowledge_candidates k LEFT JOIN knowledge_bases kb ON kb.id=k.knowledge_base_id LEFT JOIN knowledge_entries te ON te.id=k.target_entry_id WHERE ($1='all' OR k.status=$1) AND ($2='' OR k.evidence @> jsonb_build_array(jsonb_build_object('conversationId',$2::text))) ORDER BY k.created_at DESC LIMIT 300`, status, c.Query("conversationId"))
 }
 
 func (a *App) approveCandidateAPI(c *gin.Context) {
@@ -164,7 +219,7 @@ func (a *App) approveCandidateAPI(c *gin.Context) {
 	if img.plan != nil || img.data != nil || in.RemoveImage {
 		replacement = &img
 	}
-	id, err := a.approveCandidate(c, c.Param("id"), in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, c.GetString("userId"), in.Note, replacement)
+	id, err := a.approveCandidateWithMerge(c, c.Param("id"), in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, c.GetString("userId"), in.Note, replacement, in.TargetEntryID, in.MergeAction)
 	if err != nil {
 		fail(c, 400, "approve_failed", err.Error())
 		return
@@ -204,7 +259,7 @@ func (a *App) listEntries(c *gin.Context) {
 		n := itoa(len(args))
 		where = append(where, "(e.question ILIKE $"+n+" OR e.answer ILIKE $"+n+")")
 	}
-	queryList(c, a, `SELECT e.id::text,`+materialListSQL("e", "entries")+` AS materials,e.image_data IS NOT NULL AS "hasImage",CASE WHEN e.image_data IS NOT NULL THEN '/api/knowledge/entries/'||e.id::text||'/image' END AS "imageUrl",e.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",e.question,e.aliases,e.answer,e.source,e.status,e.index_status AS "indexStatus",e.index_error AS "indexError",e.version,e.hit_count AS "hitCount",e.helpful_count AS "helpfulCount",e.unhelpful_count AS "unhelpfulCount",e.last_hit_at AS "lastHitAt",e.created_at AS "createdAt",e.updated_at AS "updatedAt"
+	queryList(c, a, `SELECT e.id::text,`+materialListSQL("e", "entries")+` AS materials,e.image_data IS NOT NULL AS "hasImage",CASE WHEN e.image_data IS NOT NULL THEN '/api/knowledge/entries/'||e.id::text||'/image' END AS "imageUrl",e.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",e.question,e.aliases,e.answer,e.source,e.status,e.index_status AS "indexStatus",e.index_error AS "indexError",e.version,e.revision_history AS "revisionHistory",e.hit_count AS "hitCount",e.helpful_count AS "helpfulCount",e.unhelpful_count AS "unhelpfulCount",e.last_hit_at AS "lastHitAt",e.created_at AS "createdAt",e.updated_at AS "updatedAt"
 		FROM knowledge_entries e JOIN knowledge_bases kb ON kb.id=e.knowledge_base_id WHERE `+strings.Join(where, " AND ")+` ORDER BY e.updated_at DESC LIMIT 500`, args...)
 }
 
@@ -215,6 +270,8 @@ type entryInput struct {
 	Answer          string   `json:"answer" form:"answer"`
 	Status          string   `json:"status" form:"status"`
 	Note            string   `json:"note" form:"note"`
+	TargetEntryID   string   `json:"targetEntryId" form:"targetEntryId"`
+	MergeAction     string   `json:"mergeAction" form:"mergeAction"`
 	Materials       []string `json:"materials" form:"-"`
 	RemoveImage     bool     `json:"removeImage" form:"removeImage"`
 }
@@ -346,11 +403,29 @@ func (a *App) answerGap(c *gin.Context) {
 	if strings.TrimSpace(in.Question) == "" {
 		in.Question = question
 	}
+	reconcile, _ := a.reconcileKnowledgeEntry(c, a.agentSettings(c), "", in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, "gap")
 	refs, _ := json.Marshal([]map[string]any{{"gapId": c.Param("id")}})
-	id, err := insertEntry(c, tx, in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, "gap", refs, c.GetString("userId"), img)
-	if err != nil {
-		fail(c, 400, "create_failed", err.Error())
-		return
+	var id string
+	if reconcile.Action == "update" && reconcile.TargetEntryID != "" {
+		var overwriteImg *replyImage
+		if img.plan != nil || img.data != nil {
+			overwriteImg = &img
+		}
+		overwrittenID, found, oerr := overwriteEntry(c, tx, reconcile.TargetEntryID, in.KnowledgeBaseID, reconcile.Question, reconcile.Aliases, reconcile.Answer, "gap", refs, reconcile.Reason, overwriteImg)
+		if oerr != nil {
+			fail(c, 400, "create_failed", oerr.Error())
+			return
+		}
+		if found {
+			id = overwrittenID
+		}
+	}
+	if id == "" {
+		id, err = insertEntry(c, tx, in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, "gap", refs, c.GetString("userId"), img)
+		if err != nil {
+			fail(c, 400, "create_failed", err.Error())
+			return
+		}
 	}
 	_, err = tx.Exec(c, "UPDATE knowledge_gaps SET status='resolved' WHERE id=$1", c.Param("id"))
 	if err != nil || tx.Commit(c) != nil {
@@ -424,13 +499,19 @@ func (a *App) createFeedback(c *gin.Context) {
 	if corrected := strings.TrimSpace(in.CorrectedAnswer); corrected != "" {
 		q := firstNonEmpty(strings.TrimSpace(in.Question), question)
 		evidence := []map[string]any{{"messageId": c.Param("id"), "answerId": answerID, "question": question}}
-		candID, err := insertCandidate(c, tx, in.KnowledgeBaseID, q, nil, corrected, "feedback", evidence, 0.95, img)
+		reconcile := knowledgeReconcileResult{Action: "create", Question: q, Answer: corrected}
+		if in.KnowledgeBaseID != "" {
+			if rec, rerr := a.reconcileKnowledgeEntry(c, a.agentSettings(c), "", in.KnowledgeBaseID, q, nil, corrected, "feedback"); rerr == nil {
+				reconcile = rec
+			}
+		}
+		candID, err := insertCandidateWithMerge(c, tx, in.KnowledgeBaseID, reconcile.Question, reconcile.Aliases, reconcile.Answer, "feedback", evidence, 0.95, img, reconcile)
 		if err != nil {
 			fail(c, 400, "candidate_failed", "无法创建候选知识，请检查知识库")
 			return
 		}
 		if in.Publish {
-			entryID, err := publishCandidate(c, tx, candID, in.KnowledgeBaseID, q, nil, corrected, c.GetString("userId"), "管理员纠错直接发布", nil)
+			entryID, err := publishCandidate(c, tx, candID, in.KnowledgeBaseID, reconcile.Question, reconcile.Aliases, reconcile.Answer, c.GetString("userId"), "管理员纠错直接发布", nil, reconcile.TargetEntryID, reconcile.Action)
 			if err != nil {
 				fail(c, 400, "publish_failed", err.Error())
 				return

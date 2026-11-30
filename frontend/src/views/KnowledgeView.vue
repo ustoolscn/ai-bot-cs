@@ -259,7 +259,7 @@
           </div>
           <el-table row-key="id" v-loading="loading" :data="entries" @selection-change="selectRows">
             <el-table-column type="selection" width="48" />
-            <el-table-column label="问题 / 答案" min-width="220"><template #default="{ row }"><div class="qa-row"><div class="qa"><strong>{{ $at(row.question) }}</strong><span>{{ $at(row.answer) }}</span><small v-if="row.aliases?.length">相似问：{{ row.aliases.join('；') }}</small></div><a v-if="row.materials?.length" :href="row.materials[0].url" target="_blank" rel="noopener" class="qa-thumb" :title="`带 ${row.materials.length} 个素材，点开看第一个`" @click.stop><video v-if="row.materials[0].kind === 'video'" :src="row.materials[0].url" preload="metadata" muted /><img v-else :src="row.materials[0].url" alt="素材" loading="lazy"><span v-if="row.materials.length > 1" class="qa-thumb-count">{{ row.materials.length }}</span></a></div></template></el-table-column>
+            <el-table-column label="问题 / 答案" min-width="220"><template #default="{ row }"><div class="qa-row"><div class="qa"><strong>{{ $at(row.question) }}</strong><span>{{ $at(row.answer) }}</span><small v-if="row.aliases?.length">相似问：{{ row.aliases.join('；') }}</small><small class="muted">v{{ row.version || 1 }} · 更新于 {{ formatTime(row.updatedAt) }}</small></div><a v-if="row.materials?.length" :href="row.materials[0].url" target="_blank" rel="noopener" class="qa-thumb" :title="`带 ${row.materials.length} 个素材，点开看第一个`" @click.stop><video v-if="row.materials[0].kind === 'video'" :src="row.materials[0].url" preload="metadata" muted /><img v-else :src="row.materials[0].url" alt="素材" loading="lazy"><span v-if="row.materials.length > 1" class="qa-thumb-count">{{ row.materials.length }}</span></a></div></template></el-table-column>
             <el-table-column label="命中 / 好评 / 差评" width="132" align="right"><template #default="{ row }"><span class="num">{{ row.hitCount }} / {{ row.helpfulCount }} / <span :class="{ 'danger-text': row.unhelpfulCount > row.helpfulCount }">{{ row.unhelpfulCount }}</span></span></template></el-table-column>
             <el-table-column label="状态 / 来源" width="110"><template #default="{ row }"><div class="stacked-cell"><span class="tag-line"><el-tag size="small" :type="row.status === 'published' ? (row.indexStatus === 'ready' ? 'success' : row.indexStatus === 'failed' ? 'danger' : 'warning') : row.status === 'review' ? 'danger' : 'info'">{{ entryStatusText(row) }}</el-tag></span><span>{{ sourceText[row.source] || row.source }}</span></div></template></el-table-column>
             <el-table-column label="操作" width="112" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="editEntry(row)">编辑</el-button><el-button link type="danger" @click="removeEntry(row)">删除</el-button></template></el-table-column>
@@ -276,7 +276,7 @@
           </div>
           <el-table row-key="id" v-loading="loading" :data="kbCandidates" @selection-change="selectRows">
             <el-table-column type="selection" width="48" />
-            <el-table-column label="问题 / 答案" min-width="220"><template #default="{ row }"><div class="qa-row"><div class="qa"><strong>{{ $at(row.question) }}</strong><span>{{ $at(row.answer) }}</span><small v-if="row.aliases?.length">相似问：{{ row.aliases.join('；') }}</small></div><a v-if="row.materials?.length" :href="row.materials[0].url" target="_blank" rel="noopener" class="qa-thumb" :title="`带 ${row.materials.length} 个素材，点开看第一个`" @click.stop><video v-if="row.materials[0].kind === 'video'" :src="row.materials[0].url" preload="metadata" muted /><img v-else :src="row.materials[0].url" alt="素材" loading="lazy"><span v-if="row.materials.length > 1" class="qa-thumb-count">{{ row.materials.length }}</span></a></div></template></el-table-column>
+            <el-table-column label="问题 / 答案" min-width="220"><template #default="{ row }"><div class="qa-row"><div class="qa"><div v-if="row.mergeAction === 'update' && row.targetEntryId" class="merge-badge-row"><el-tag size="small" type="warning">覆盖旧问答</el-tag><span v-if="row.targetQuestion" class="merge-target-hint">将更新：{{ $at(row.targetQuestion) }}</span></div><strong>{{ $at(row.question) }}</strong><span>{{ $at(row.answer) }}</span><small v-if="row.aliases?.length">相似问：{{ row.aliases.join('；') }}</small><small v-if="row.mergeAction === 'update' && row.mergeReason" class="merge-reason-hint">迭代依据：{{ row.mergeReason }}</small></div><a v-if="row.materials?.length" :href="row.materials[0].url" target="_blank" rel="noopener" class="qa-thumb" :title="`带 ${row.materials.length} 个素材，点开看第一个`" @click.stop><video v-if="row.materials[0].kind === 'video'" :src="row.materials[0].url" preload="metadata" muted /><img v-else :src="row.materials[0].url" alt="素材" loading="lazy"><span v-if="row.materials.length > 1" class="qa-thumb-count">{{ row.materials.length }}</span></a></div></template></el-table-column>
             <el-table-column label="来源 / 时间" width="140"><template #default="{ row }"><div class="stacked-cell"><strong>{{ sourceText[row.source] || row.source }}</strong><span>{{ formatTime(row.createdAt) }}</span></div></template></el-table-column>
             <el-table-column label="可信度" width="80" align="right"><template #default="{ row }"><span class="num" :class="row.confidence >= 0.85 ? 'trend-good' : row.confidence < 0.6 ? 'danger-text' : ''">{{ Math.round(row.confidence * 100) }}%</span></template></el-table-column>
             <el-table-column label="操作" width="184" fixed="right"><template #default="{ row }"><template v-if="row.status === 'pending'"><el-button link type="primary" @click="quickApprove(row)">通过</el-button><el-button link type="primary" @click="review(row)">修改后通过</el-button><el-button link type="danger" @click="reject(row)">驳回</el-button></template><span v-else class="pill" :class="row.status === 'approved' ? 'good' : 'idle'">{{ row.status === 'approved' ? '已通过' : '已驳回' }}</span></template></el-table-column>
@@ -321,14 +321,25 @@
       <div class="dlg-tabs">
         <el-segmented
           v-model="entryDialogTab"
-          :options="[
-            { label: '问答正文', value: 'content' },
-            { label: '演示素材与来源', value: 'media' },
-          ]"
+          :options="entryDialogTabs"
         />
       </div>
       <el-form label-position="top">
         <div v-show="entryDialogTab === 'content'" class="dlg-stack">
+          <div v-if="entryForm.mode === 'candidate' && entryForm.targetEntryId" class="dlg-section is-merge-compare">
+            <div class="dlg-section-head"><strong>检测到已有同主题问答</strong><span>{{ entryForm.mergeReason || '语义/问题匹配已有条目，建议直接覆盖更新' }}</span></div>
+            <div class="merge-old-box">
+              <div class="merge-old-meta"><span>当前线上版本</span><span v-if="entryForm.targetUpdatedAt">更新于 {{ formatTime(entryForm.targetUpdatedAt) }}</span></div>
+              <strong>{{ $at(entryForm.targetQuestion) }}</strong>
+              <p>{{ $at(entryForm.targetAnswer) }}</p>
+            </div>
+            <el-form-item label="发布方式" style="margin-top: 10px; margin-bottom: 0">
+              <el-radio-group v-model="entryForm.mergeAction">
+                <el-radio value="update">覆盖更新该旧条目（推荐，自动保留历史快照）</el-radio>
+                <el-radio value="create">保留旧条目，另存为全新问答</el-radio>
+              </el-radio-group>
+            </el-form-item>
+          </div>
           <div class="dlg-section">
             <div class="dlg-section-head"><strong>基础归属与问题</strong><span>匹配标准问法与相近问法</span></div>
             <el-form-item label="存入知识库"><el-select v-model="entryForm.knowledgeBaseId" :disabled="!!entryForm.id"><el-option v-for="kb in bases" :key="kb.id" :label="kb.name" :value="kb.id" /></el-select></el-form-item>
@@ -351,8 +362,25 @@
             <div class="content-box evidence">{{ evidenceText }}</div>
           </div>
         </div>
+        <div v-show="entryDialogTab === 'history'" class="dlg-stack">
+          <div class="dlg-section">
+            <div class="dlg-section-head"><strong>历史修订记录</strong><span>每次自动或审核覆盖更新前，旧版本会自动保存在这里（最多保留 10 版）</span></div>
+            <div v-if="orderedRevisions.length" class="revision-list">
+              <article v-for="rev in orderedRevisions" :key="`${rev.version}-${rev.updatedAt}`" class="revision-item">
+                <div class="revision-head">
+                  <el-tag size="small" type="info">v{{ rev.version }}</el-tag>
+                  <span>原更新时间：{{ formatTime(rev.updatedAt) }}</span>
+                  <span v-if="rev.reason" class="revision-reason">{{ rev.reason }}</span>
+                </div>
+                <strong>{{ $at(rev.question) }}</strong>
+                <p>{{ $at(rev.answer) }}</p>
+              </article>
+            </div>
+            <p v-else class="muted" style="margin: 0; font-size: 13px">暂无被覆盖的历史版本。</p>
+          </div>
+        </div>
       </el-form>
-      <template #footer><el-button @click="entryDialog = false">取消</el-button><el-button type="primary" :loading="savingEntry" @click="submitEntry">{{ entryForm.mode === 'candidate' ? '通过并发布' : entryForm.mode === 'gap' ? '保存答案' : '保存问答' }}</el-button></template>
+      <template #footer><el-button @click="entryDialog = false">取消</el-button><el-button type="primary" :loading="savingEntry" @click="submitEntry">{{ entryForm.mode === 'candidate' ? (entryForm.targetEntryId && entryForm.mergeAction === 'update' ? '覆盖旧条目并发布' : '通过并发布') : entryForm.mode === 'gap' ? '保存答案' : '保存问答' }}</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="removeVisible" title="删除知识库" width="500px" append-to-body :close-on-click-modal="!removing">
@@ -932,31 +960,84 @@ async function markRead(target: { ids: string[] } | { all: true }) {
 
 // 问答 / 审核 / 补答 共用表单
 const entryDialog = ref(false)
-const entryDialogTab = ref<'content' | 'media'>('content')
-const entryForm = reactive({ mode: 'entry' as 'entry' | 'candidate' | 'gap', id: '', refId: '', knowledgeBaseId: '', question: '', aliasesText: '', answer: '', status: 'published', evidence: [] as Array<Record<string, string>>, materials: [] as MaterialDraft[] })
+const entryDialogTab = ref<'content' | 'media' | 'history'>('content')
+const entryForm = reactive({
+  mode: 'entry' as 'entry' | 'candidate' | 'gap',
+  id: '',
+  refId: '',
+  knowledgeBaseId: '',
+  question: '',
+  aliasesText: '',
+  answer: '',
+  status: 'published',
+  evidence: [] as Array<Record<string, string>>,
+  materials: [] as MaterialDraft[],
+  targetEntryId: '',
+  mergeAction: 'create' as 'create' | 'update',
+  mergeReason: '',
+  targetQuestion: '',
+  targetAnswer: '',
+  targetUpdatedAt: '',
+  revisionHistory: [] as Array<{ version: number; question: string; aliases?: string[]; answer: string; source?: string; updatedAt: string; replacedBySource?: string; reason?: string }>,
+})
 const entryPicker = ref<InstanceType<typeof MaterialPicker>>()
 const savingEntry = ref(false)
 const entryDialogTitle = computed(() => ({ entry: entryForm.id ? '编辑问答' : '新建问答', candidate: '审核候选知识', gap: '补充答案' })[entryForm.mode])
+const entryDialogTabs = computed(() => {
+  const tabs = [
+    { label: '问答正文', value: 'content' },
+    { label: '演示素材与来源', value: 'media' },
+  ]
+  if (entryForm.mode === 'entry' && entryForm.revisionHistory.length > 0) {
+    tabs.push({ label: `修订记录 (${entryForm.revisionHistory.length})`, value: 'history' })
+  }
+  return tabs
+})
+const orderedRevisions = computed(() => [...entryForm.revisionHistory].reverse())
 const evidenceText = computed(() => entryForm.evidence.map(e => e.context ? `${e.context}\n→ ${e.content}` : e.question ? `用户：${e.question}` : e.content || '').filter(Boolean).join('\n\n'))
 function openForm(mode: 'entry' | 'candidate' | 'gap', values: Partial<typeof entryForm>) {
-  Object.assign(entryForm, { mode, id: '', refId: '', knowledgeBaseId: current.value?.id || defaultKB.value, question: '', aliasesText: '', answer: '', status: 'published', evidence: [], materials: [] }, values)
+  Object.assign(entryForm, {
+    mode, id: '', refId: '', knowledgeBaseId: current.value?.id || defaultKB.value,
+    question: '', aliasesText: '', answer: '', status: 'published', evidence: [], materials: [],
+    targetEntryId: '', mergeAction: 'create', mergeReason: '', targetQuestion: '', targetAnswer: '', targetUpdatedAt: '', revisionHistory: [],
+  }, values)
   entryDialogTab.value = 'content'
   entryDialog.value = true
 }
-function editEntry(row?: Entry) { openForm('entry', row ? { id: row.id, knowledgeBaseId: row.knowledgeBaseId, question: row.question, aliasesText: (row.aliases || []).join('\n'), answer: row.answer, status: row.status, materials: draftsOf(row.materials) } : {}) }
-function review(row: Candidate) { openForm('candidate', { refId: row.id, knowledgeBaseId: candidateKb(row), question: row.question, aliasesText: (row.aliases || []).join('\n'), answer: row.answer, evidence: row.evidence || [], materials: draftsOf(row.materials) }) }
+function editEntry(row?: Entry) {
+  openForm('entry', row ? {
+    id: row.id, knowledgeBaseId: row.knowledgeBaseId, question: row.question,
+    aliasesText: (row.aliases || []).join('\n'), answer: row.answer, status: row.status,
+    materials: draftsOf(row.materials), revisionHistory: row.revisionHistory || [],
+  } : {})
+}
+function review(row: Candidate) {
+  openForm('candidate', {
+    refId: row.id, knowledgeBaseId: candidateKb(row), question: row.question,
+    aliasesText: (row.aliases || []).join('\n'), answer: row.answer, evidence: row.evidence || [],
+    materials: draftsOf(row.materials), targetEntryId: row.targetEntryId || '',
+    mergeAction: row.mergeAction === 'update' && row.targetEntryId ? 'update' : 'create',
+    mergeReason: row.mergeReason || '', targetQuestion: row.targetQuestion || '',
+    targetAnswer: row.targetAnswer || '', targetUpdatedAt: row.targetUpdatedAt || '',
+  })
+}
 function answerGap(row: Gap) { openForm('gap', { refId: row.id, question: row.question, knowledgeBaseId: kbOf(row) || current.value?.id || defaultKB.value }) }
 async function submitEntry() {
   const aliases = entryForm.aliasesText.split('\n').map(s => s.trim()).filter(Boolean)
   if (!entryForm.knowledgeBaseId || !entryForm.question.trim() || !entryForm.answer.trim()) { ElMessage.warning('知识库、问题和答案必填'); return }
   savingEntry.value = true
   try {
-    if (entryForm.mode === 'candidate') await agentApi.learning.approve(entryForm.refId, { knowledgeBaseId: entryForm.knowledgeBaseId, question: entryForm.question, aliases, answer: entryForm.answer }, entryForm.materials)
+    if (entryForm.mode === 'candidate') {
+      await agentApi.learning.approve(entryForm.refId, {
+        knowledgeBaseId: entryForm.knowledgeBaseId, question: entryForm.question, aliases, answer: entryForm.answer,
+        ...(entryForm.targetEntryId ? { targetEntryId: entryForm.targetEntryId, mergeAction: entryForm.mergeAction } : {}),
+      }, entryForm.materials)
+    }
     else if (entryForm.mode === 'gap') await agentApi.learning.answerGap(entryForm.refId, { knowledgeBaseId: entryForm.knowledgeBaseId, question: entryForm.question, aliases, answer: entryForm.answer }, entryForm.materials)
     else if (entryForm.id) await agentApi.learning.updateEntry(entryForm.id, { question: entryForm.question, aliases, answer: entryForm.answer, status: entryForm.status }, entryForm.materials)
     else await agentApi.learning.createEntry({ knowledgeBaseId: entryForm.knowledgeBaseId, question: entryForm.question, aliases, answer: entryForm.answer }, entryForm.materials)
     entryDialog.value = false
-    ElMessage.success('已保存，索引完成后生效')
+    ElMessage.success(entryForm.mode === 'candidate' && entryForm.targetEntryId && entryForm.mergeAction === 'update' ? '已覆盖更新旧问答，正在重建索引' : '已保存，索引完成后生效')
     await reload()
   } catch (e) { ElMessage.error(e instanceof Error ? e.message : '保存失败') } finally { savingEntry.value = false }
 }
@@ -964,8 +1045,11 @@ async function quickApprove(row: Candidate) {
   const knowledgeBaseId = candidateKb(row)
   if (!knowledgeBaseId) { review(row); return }
   try {
-    await agentApi.learning.approve(row.id, { knowledgeBaseId, question: row.question, aliases: row.aliases || [], answer: row.answer })
-    ElMessage.success('已通过，索引完成后机器人就能用上')
+    await agentApi.learning.approve(row.id, {
+      knowledgeBaseId, question: row.question, aliases: row.aliases || [], answer: row.answer,
+      ...(row.targetEntryId ? { targetEntryId: row.targetEntryId, mergeAction: row.mergeAction === 'update' ? 'update' : 'create' } : {}),
+    })
+    ElMessage.success(row.mergeAction === 'update' && row.targetEntryId ? '已覆盖更新旧问答，正在重建索引' : '已通过，索引完成后机器人就能用上')
     await reload()
   } catch (e) { ElMessage.error(e instanceof Error ? e.message : '操作失败') }
 }
@@ -1365,6 +1449,20 @@ useAdminEvents(['knowledge_bases', 'knowledge_documents', 'knowledge_entries', '
 .import-progress .progress-line { flex: 1; }
 .import-progress span { flex: none; min-width: 120px; color: var(--text-2); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
 .evidence { max-height: 220px; overflow: auto; font-size: 13px; }
+.merge-badge-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
+.merge-target-hint { font-size: 12px; color: var(--el-color-warning-dark-2, #b88230); font-weight: 500; }
+.merge-reason-hint { color: var(--el-color-warning-dark-2, #b88230); }
+.dlg-section.is-merge-compare { border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.06); }
+.merge-old-box { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px; }
+.merge-old-box strong { display: block; margin-bottom: 4px; color: var(--text); }
+.merge-old-box p { margin: 0; color: var(--text-2); line-height: 1.55; white-space: pre-wrap; }
+.merge-old-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.revision-list { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; }
+.revision-item { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.revision-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--muted); }
+.revision-reason { color: var(--text-2); }
+.revision-item strong { display: block; font-size: 13px; margin-bottom: 4px; }
+.revision-item p { margin: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.55; white-space: pre-wrap; }
 .unread-dot { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; border: 0; background: none; color: var(--primary-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .unread-dot i { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); }
 .qa-row { display: flex; align-items: flex-start; gap: 12px; }

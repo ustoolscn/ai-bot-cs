@@ -177,7 +177,7 @@ func BuildSystemPrompt(in PromptInput) []string {
 	}
 
 	if in.Knowledge != "" {
-		out = append(out, "知识库检索结果（仅在相关时使用；只挑与问题直接相关的一两点回答，不要复述整段资料）：\n"+in.Knowledge)
+		out = append(out, "知识库检索结果（仅在相关时使用；只挑与问题直接相关的一两点回答，不要复述整段资料；若多条资料存在时间先后或结论冲突，以更新时间最新者及实时工具查询结果为准）：\n"+in.Knowledge)
 	}
 	if in.WebSearchAvailable {
 		out = append(out, "本轮已开启模型的内置联网搜索。涉及最新新闻、天气、公开公告等时效信息，或用户要求上网核实时，先联网查询，再根据检索结果回答并提供来源。未查到时说明具体情况。")
@@ -256,10 +256,29 @@ const ProactiveGatePrompt = `你是社群防打扰自检器。判断现在主动
 
 // StaffMiningPrompt asks a model to turn a staff answer into an FAQ candidate.
 const StaffMiningPrompt = `下面是一段 QQ 群聊记录，最后一条是官方客服的发言。
-请判断这条客服发言是否在回答某位用户的问题，并且其中包含可复用的通用知识（而不是只针对个人账号的处理）。
+请判断这条客服发言是否在回答某位用户的问题，并且其中包含可复用的通用知识（而不是只针对某个个人账号/单一订单的临时核查）。
+注意：当官方客服明确说明某个模型/功能/服务“当前可用/已恢复/暂不可用/维护中”、价格调整或规则变化等面向全体用户的结论时，也属于可复用知识（reusable 为 true），以便系统后续自动更新覆盖旧结论。
 输出 JSON（不要输出其它内容）：
 {"reusable": true/false, "question": "概括后的标准问题", "aliases": ["其他问法"], "answer": "整理后的标准答案（保留客服原意，简洁口语化）", "confidence": 0.0-1.0}
 不可复用时 reusable 为 false，其余字段可为空。`
+
+// KnowledgeReconcilePrompt asks the auxiliary model whether a newly learned FAQ
+// should create a new entry, overwrite an existing entry, or skip as duplicate.
+const KnowledgeReconcilePrompt = `你是知识库迭代与冲突裁决助手。下面是“新学到的问答”以及知识库中检索到的“已有相似问答列表”（按相关度排序）。
+请判断新问答应当如何处理，输出 JSON（不要输出其它内容）：
+{
+  "action": "create | update | skip",
+  "targetEntryId": "",
+  "question": "整理后的标准问题",
+  "aliases": ["相似问法"],
+  "answer": "最终标准答案",
+  "reason": "一句话说明裁决原因"
+}
+规则：
+1. 若已有问答中存在同一主题/同一对象（例如同一个模型是否可用、同一个功能的开启方式、同一报错的处理方案、同一规则/价格），且新问答是最新状态、纠正或补充更新（例如昨天说某模型还不能用，今天回复可以用了）：必须返回 action="update"，targetEntryId 填对应旧条目的 id，并用最新结论直接覆盖旧结论（禁止新旧矛盾结论并存；旧条目中仍然有效的补充说明可合并保留）。
+2. 若已有问答已经完整涵盖该结论、语义一致且没有新增有效信息，返回 action="skip"（targetEntryId 可填对应旧条目 id）。
+3. 若虽然表面相似但实际针对不同模型、不同产品或不同问题，返回 action="create"，targetEntryId 留空，避免误覆盖。
+4. question 与 answer 必须简洁准确，不要保留已失效的过时结论。`
 
 // JudgePrompt grades an answer in evaluation runs.
 const JudgePrompt = `你是客服回答评审。根据“问题”“期望要点”和“实际回答”，输出 JSON（不要输出其它内容）：

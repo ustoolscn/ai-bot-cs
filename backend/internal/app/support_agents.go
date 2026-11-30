@@ -294,7 +294,7 @@ func (a *App) listServices(c *gin.Context) {
 
 func serviceField(key string) bool {
 	switch key {
-	case "replyQuietSeconds", "replyMaxWaitSeconds", "stylePrompt", "examples", "companion", "liveData", "toolsEnabled", "toolNames", "skillIds", "knowledgeBaseIds", "maxToolSteps", "handoffPauseMinutes", "evaluationEnabled", "staffMiningEnabled", "autoPublishStaff", "autoPublishMinConfidence", "learningKnowledgeBaseId":
+	case "replyQuietSeconds", "replyMaxWaitSeconds", "stylePrompt", "examples", "companion", "liveData", "toolsEnabled", "toolNames", "skillIds", "knowledgeBaseIds", "maxToolSteps", "handoffPauseMinutes", "evaluationEnabled", "staffMiningEnabled", "autoPublishStaff", "autoOverwriteKnowledge", "autoPublishMinConfidence", "learningKnowledgeBaseId":
 		return true
 	}
 	return false

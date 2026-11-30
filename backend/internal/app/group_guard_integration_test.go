@@ -333,4 +333,60 @@ func TestGroupRosterAndGuard(t *testing.T) {
 	}
 
 	requestJSON(t, client, "GET", path+"/guard/actions", nil, 200)
+
+	// 3) Active join-test endpoint: dry-run draft and saved rules without writing guard actions or calling QQ API.
+	joinReviews = nil
+	var beforeActions int
+	check(pool.QueryRow(ctx, `SELECT count(*) FROM group_guard_actions`).Scan(&beforeActions))
+
+	// 3a) Exact answer match (no model call needed).
+	exactTest := dataMap(t, requestJSON(t, client, "POST", path+"/guard/join-test", map[string]any{
+		"policy": map[string]any{"joinAnswer": "芝麻开门", "joinRule": "提供订单号即可通过", "joinRejectAction": "ignore"},
+		"sample": map[string]any{"username": "测试用户", "verifyMessage": " 芝麻开门 "},
+	}, 200))
+	if exactTest["decision"] != "approve" || exactTest["approved"] != true || exactTest["matchedBy"] != "exact_answer" {
+		t.Fatalf("unexpected exact join-test result: %#v", exactTest)
+	}
+
+	// 3b) Draft AI rule approve (with qaList).
+	aiApproveTest := dataMap(t, requestJSON(t, client, "POST", path+"/guard/join-test", map[string]any{
+		"policy": map[string]any{"joinAnswer": "", "joinRule": "提供订单号即可通过", "joinRejectAction": "decline", "joinRejectReason": "请补充订单号"},
+		"sample": map[string]any{"username": "买家D", "qaList": []map[string]string{{"question": "订单号", "answer": "订单号 998877"}}},
+	}, 200))
+	if aiApproveTest["decision"] != "approve" || aiApproveTest["approved"] != true || aiApproveTest["matchedBy"] != "ai_rule" {
+		t.Fatalf("unexpected ai approve join-test result: %#v", aiApproveTest)
+	}
+
+	// 3c) Draft AI rule decline with rejectReply.
+	aiDeclineTest := dataMap(t, requestJSON(t, client, "POST", path+"/guard/join-test", map[string]any{
+		"policy": map[string]any{"joinAnswer": "", "joinRule": "提供订单号即可通过", "joinRejectAction": "decline", "joinRejectReason": "请补充订单号"},
+		"sample": map[string]any{"username": "路人E", "verifyMessage": "路过看看"},
+	}, 200))
+	if aiDeclineTest["decision"] != "decline" || aiDeclineTest["approved"] != false || aiDeclineTest["rejectReply"] != "请补充订单号" {
+		t.Fatalf("unexpected ai decline join-test result: %#v", aiDeclineTest)
+	}
+
+	// 3d) Draft AI rule ignore.
+	aiIgnoreTest := dataMap(t, requestJSON(t, client, "POST", path+"/guard/join-test", map[string]any{
+		"policy": map[string]any{"joinAnswer": "", "joinRule": "提供订单号即可通过", "joinRejectAction": "ignore"},
+		"sample": map[string]any{"username": "路人F", "verifyMessage": "路过看看"},
+	}, 200))
+	if aiIgnoreTest["decision"] != "ignore" || aiIgnoreTest["approved"] != false {
+		t.Fatalf("unexpected ai ignore join-test result: %#v", aiIgnoreTest)
+	}
+
+	// 3e) Both empty -> disabled.
+	disabledTest := dataMap(t, requestJSON(t, client, "POST", path+"/guard/join-test", map[string]any{
+		"policy": map[string]any{"joinAnswer": "", "joinRule": "", "joinRejectAction": "ignore"},
+		"sample": map[string]any{"verifyMessage": "你好"},
+	}, 200))
+	if disabledTest["decision"] != "disabled" || disabledTest["approved"] != false || disabledTest["matchedBy"] != "none" {
+		t.Fatalf("unexpected disabled join-test result: %#v", disabledTest)
+	}
+
+	// Ensure dry-run left DB actions and QQ calls untouched.
+	count(beforeActions, "SELECT count(*) FROM group_guard_actions")
+	if len(joinReviews) != 0 {
+		t.Fatalf("join-test must not trigger QQ API calls, got %#v", joinReviews)
+	}
 }

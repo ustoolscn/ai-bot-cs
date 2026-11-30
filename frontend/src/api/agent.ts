@@ -90,6 +90,7 @@ export interface AgentSettings {
   evaluationEnabled: boolean
   staffMiningEnabled: boolean
   autoPublishStaff: boolean
+  autoOverwriteKnowledge?: boolean
   autoPublishMinConfidence: number
   learningKnowledgeBaseId: string
   gapSimilarity: number
@@ -182,8 +183,38 @@ function withMaterials<T extends object>(data: T, drafts?: MaterialDraft[]): T |
 export function draftsOf(materials?: Material[] | null): MaterialDraft[] { return (materials || []).map(m => ({ key: m.id, existing: m })) }
 const uploadTimeout = 180000
 
-export interface Candidate { id: string; materials?: Material[]; knowledgeBaseId?: string; knowledgeBaseName?: string; question: string; aliases: string[]; answer: string; source: string; evidence: Array<Record<string, string>>; confidence: number; status: string; reviewNote: string; createdAt: string }
-export interface Entry { id: string; materials?: Material[]; knowledgeBaseId: string; knowledgeBaseName: string; question: string; aliases: string[]; answer: string; source: string; status: string; indexStatus: string; indexError: string; version: number; hitCount: number; helpfulCount: number; unhelpfulCount: number; updatedAt: string }
+export interface EntryRevision {
+  version: number
+  question: string
+  aliases?: string[]
+  answer: string
+  source?: string
+  updatedAt: string
+  replacedBySource?: string
+  reason?: string
+}
+export interface Candidate {
+  id: string
+  materials?: Material[]
+  knowledgeBaseId?: string
+  knowledgeBaseName?: string
+  question: string
+  aliases: string[]
+  answer: string
+  source: string
+  evidence: Array<Record<string, string>>
+  confidence: number
+  status: string
+  reviewNote: string
+  createdAt: string
+  targetEntryId?: string | null
+  mergeAction?: 'create' | 'update' | string
+  mergeReason?: string
+  targetQuestion?: string
+  targetAnswer?: string
+  targetUpdatedAt?: string
+}
+export interface Entry { id: string; materials?: Material[]; knowledgeBaseId: string; knowledgeBaseName: string; question: string; aliases: string[]; answer: string; source: string; status: string; indexStatus: string; indexError: string; version: number; hitCount: number; helpfulCount: number; unhelpfulCount: number; updatedAt: string; revisionHistory?: EntryRevision[] }
 export interface Gap { id: string; question: string; occurrences: number; status: string; firstSeenAt: string; lastSeenAt: string; knowledgeBaseId?: string | null; knowledgeBaseName?: string }
 export interface Feedback { id: string; source: string; rating: string; comment: string; correctedAnswer: string; createdAt: string; answer: string; question: string; messageId?: string; conversationName: string; read?: boolean; knowledgeBaseId?: string | null; knowledgeBaseName?: string }
 export interface MemoryMember { botId: string; botName: string; conversationId: string; conversationName: string; conversationType: string; userId: string; displayName: string; subjectId?: string; count: number }
@@ -369,7 +400,7 @@ export const agentApi = {
   learning: {
     stats: () => request<LearningStats>({ url: '/learning/stats' }, mock.mockLearningStats),
     candidates: (status = 'pending', conversationId?: string) => request<Candidate[]>({ url: '/knowledge/candidates', params: { status, conversationId: conversationId || undefined } }, mock.mockCandidates),
-    approve: (id: string, data: { knowledgeBaseId: string; question: string; aliases: string[]; answer: string; note?: string }, materials?: MaterialDraft[]) => request<{ entryId: string }>({ method: 'POST', url: `/knowledge/candidates/${id}/approve`, data: withMaterials(data, materials), timeout: uploadTimeout }),
+    approve: (id: string, data: { knowledgeBaseId: string; question: string; aliases: string[]; answer: string; note?: string; targetEntryId?: string; mergeAction?: 'create' | 'update' }, materials?: MaterialDraft[]) => request<{ entryId: string }>({ method: 'POST', url: `/knowledge/candidates/${id}/approve`, data: withMaterials(data, materials), timeout: uploadTimeout }),
     reject: (id: string, note: string) => request<{ rejected: boolean }>({ method: 'POST', url: `/knowledge/candidates/${id}/reject`, data: { note } }),
     entries: (params: { knowledgeBaseId?: string; status?: string; q?: string }) => request<Entry[]>({ url: '/knowledge/entries', params }, mock.mockEntries),
     createEntry: (data: { knowledgeBaseId: string; question: string; aliases: string[]; answer: string }, materials?: MaterialDraft[]) => request<{ id: string }>({ method: 'POST', url: '/knowledge/entries', data: withMaterials(data, materials?.length ? materials : undefined), timeout: uploadTimeout }),

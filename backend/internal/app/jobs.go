@@ -573,11 +573,40 @@ func (a *App) mineStaffAnswer(ctx context.Context, messageID string, forced bool
 		return nil
 	}
 	evidence[0]["context"] = agent.TruncateRunes(strings.Join(lines, "\n"), 1500)
-	candID, fresh, err := a.createStaffCandidate(ctx, messageID, s.LearningKnowledgeBaseID, res, evidence, img)
+	targetKBID := strings.TrimSpace(s.LearningKnowledgeBaseID)
+	if targetKBID == "" {
+		if kbs := a.conversationKnowledgeBases(ctx, convID); len(kbs) > 0 {
+			targetKBID = kbs[0]
+		} else if len(s.KnowledgeBaseIDs) > 0 {
+			targetKBID = s.KnowledgeBaseIDs[0]
+		}
+	}
+	reconcile, rerr := a.reconcileKnowledgeEntry(ctx, s, profile, targetKBID, res.Question, res.Aliases, res.Answer, "staff")
+	if rerr != nil {
+		a.log.Warn("reconcile staff knowledge failed", "message", messageID, "error", rerr)
+	}
+	if reconcile.Action == "skip" {
+		return nil
+	}
+	if reconcile.Action == "update" {
+		res.Question = reconcile.Question
+		res.Aliases = reconcile.Aliases
+		res.Answer = reconcile.Answer
+	}
+	candID, fresh, err := a.createStaffCandidate(ctx, messageID, targetKBID, res, evidence, img, reconcile)
 	if err != nil {
 		return err
 	}
 	if !fresh {
+		return nil
+	}
+	if reconcile.Action == "update" && targetKBID != "" && reconcile.TargetEntryID != "" {
+		overwriteThreshold := min(s.AutoPublishMinConfidence, 0.75)
+		if (s.AutoOverwriteKnowledge && res.Confidence >= overwriteThreshold) || (s.AutoPublishStaff && res.Confidence >= s.AutoPublishMinConfidence) {
+			note := "自动覆盖更新：" + firstNonEmpty(reconcile.Reason, "官方客服最新回复")
+			_, err = a.approveCandidateWithMerge(ctx, candID, targetKBID, res.Question, res.Aliases, res.Answer, "", note, nil, reconcile.TargetEntryID, "update")
+			return err
+		}
 		return nil
 	}
 	if s.AutoPublishStaff && res.Confidence >= s.AutoPublishMinConfidence && s.LearningKnowledgeBaseID != "" {

@@ -139,7 +139,7 @@ func (a *App) jobStaffHistory(ctx context.Context, id string) error {
 }
 
 // Serialise live and historical mining of the same source message, including retries.
-func (a *App) createStaffCandidate(ctx context.Context, messageID, kbID string, res staffMining, evidence any, img replyImage) (string, bool, error) {
+func (a *App) createStaffCandidate(ctx context.Context, messageID, kbID string, res staffMining, evidence any, img replyImage, merge knowledgeReconcileResult) (string, bool, error) {
 	tx, err := a.db.Begin(ctx)
 	if err != nil {
 		return "", false, err
@@ -163,7 +163,7 @@ func (a *App) createStaffCandidate(ctx context.Context, messageID, kbID string, 
 	if !allowed {
 		return "", false, nil
 	}
-	id, err := insertCandidate(ctx, tx, kbID, res.Question, res.Aliases, res.Answer, "staff", evidence, res.Confidence, img)
+	id, err := insertCandidateWithMerge(ctx, tx, kbID, res.Question, res.Aliases, res.Answer, "staff", evidence, res.Confidence, img, merge)
 	if err != nil {
 		return "", false, err
 	}

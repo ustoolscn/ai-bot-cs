@@ -166,6 +166,7 @@
           <div class="settings-card">
             <div class="setting-row"><div><strong>每轮自动质检</strong></div><el-switch v-model="form.settings.evaluationEnabled" /></div>
             <div class="setting-row"><div><strong>从官方客服的回答里学习</strong></div><el-switch v-model="form.settings.staffMiningEnabled" /></div>
+            <div class="setting-row"><div><strong>已有同主题知识时自动覆盖更新</strong><p>同一问题得出新结论（如模型恢复可用、规则变更）时，自动原地更新旧条目并重算索引。</p></div><el-switch v-model="form.settings.autoOverwriteKnowledge" /></div>
             <div class="setting-row"><div><strong>可信度够高时自动发布</strong></div><el-switch v-model="form.settings.autoPublishStaff" /></div>
             <div v-if="form.settings.autoPublishStaff" class="setting-row stack"><div><strong>自动发布门槛</strong></div><el-slider v-model="form.settings.autoPublishMinConfidence" :min="0.5" :max="1" :step="0.05" show-input /></div>
             <div class="setting-row"><div><strong>候选知识发布到</strong></div>
@@ -308,7 +309,7 @@ async function load() {
         settings: {
           stylePrompt: defaults.stylePrompt, examples: structuredClone(defaults.examples || []), companion: structuredClone(defaults.companion || defaultCompanionSettings()), toolsEnabled: defaults.toolsEnabled, maxToolSteps: defaults.maxToolSteps,
           skillIds: null, toolNames: null, knowledgeBaseIds: null, evaluationEnabled: defaults.evaluationEnabled, staffMiningEnabled: defaults.staffMiningEnabled,
-          autoPublishStaff: defaults.autoPublishStaff, autoPublishMinConfidence: defaults.autoPublishMinConfidence, learningKnowledgeBaseId: defaults.learningKnowledgeBaseId,
+          autoPublishStaff: defaults.autoPublishStaff, autoOverwriteKnowledge: defaults.autoOverwriteKnowledge ?? true, autoPublishMinConfidence: defaults.autoPublishMinConfidence, learningKnowledgeBaseId: defaults.learningKnowledgeBaseId,
           handoffPauseMinutes: defaults.handoffPauseMinutes, replyQuietSeconds: defaults.replyQuietSeconds || 6, replyMaxWaitSeconds: defaults.replyMaxWaitSeconds || 20, liveData: { ...defaults.liveData, enabled: false, baseUrl: '', hasAccessToken: false, userId: '', statusPageUrl: '' },
         },
       })

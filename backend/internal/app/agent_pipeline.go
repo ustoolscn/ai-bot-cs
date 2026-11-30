@@ -1109,7 +1109,7 @@ func (a *App) retrieve(ctx context.Context, kbIDs []string, query string, embedd
 			lastErr = e
 			continue
 		}
-		rs, e := a.db.Query(ctx, `SELECT c.id::text,c.document_id::text,c.entry_id::text AS entry_id,c.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",coalesce(kd.name,e.question,'') AS "sourceName",c.content,COALESCE(c.metadata->>'parentContent','') AS parent_content,COALESCE(c.metadata->>'parentIndex','') AS parent_index,COALESCE(c.metadata->>'heading','') AS heading,(coalesce(jsonb_array_length(e.material_meta),0)>0 OR EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id)) AS "hasImage",1-(c.embedding <=> $1::vector) AS score
+		rs, e := a.db.Query(ctx, `SELECT c.id::text,c.document_id::text,c.entry_id::text AS entry_id,c.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",coalesce(kd.name,e.question,'') AS "sourceName",c.content,COALESCE(c.metadata->>'parentContent','') AS parent_content,COALESCE(c.metadata->>'parentIndex','') AS parent_index,COALESCE(c.metadata->>'heading','') AS heading,(coalesce(jsonb_array_length(e.material_meta),0)>0 OR EXISTS(SELECT FROM knowledge_chunk_images ci WHERE ci.chunk_id=c.id)) AS "hasImage",COALESCE(e.updated_at,kd.updated_at,c.created_at) AS updated_at,1-(c.embedding <=> $1::vector) AS score
 			FROM knowledge_chunks c JOIN knowledge_bases kb ON kb.id=c.knowledge_base_id LEFT JOIN knowledge_documents kd ON kd.id=c.document_id LEFT JOIN knowledge_entries e ON e.id=c.entry_id
 			WHERE c.knowledge_base_id=$2 AND EXISTS(SELECT FROM knowledge_bases WHERE id=$2 AND embedding_profile_id=$3) AND (c.entry_id IS NULL OR e.status='published')
 			ORDER BY c.embedding <=> $1::vector LIMIT 12`, vectorLiteral(v), kbID, *pid)
@@ -1147,7 +1147,11 @@ func (a *App) retrieve(ctx context.Context, kbIDs []string, query string, embedd
 		if pContent, _ := h["parent_content"].(string); pContent != "" {
 			ctxText = pContent
 		}
-		fmt.Fprintf(&b, "[%d] %v\n", i+1, ctxText)
+		timePrefix := ""
+		if updatedAt, ok := h["updated_at"].(time.Time); ok && !updatedAt.IsZero() {
+			timePrefix = fmt.Sprintf("（更新于 %s）", updatedAt.In(chinaLocation).Format("2006-01-02 15:04"))
+		}
+		fmt.Fprintf(&b, "[%d]%s %v\n", i+1, timePrefix, ctxText)
 		if h["hasImage"] == true && h["entry_id"] != nil {
 			fmt.Fprintf(&b, "这条问答附有一组有序演示素材。采用这条答案时，在答复末尾加一次 [[kb-image:%s]]，系统会按顺序发送整组。\n", h["id"])
 		} else if h["hasImage"] == true {

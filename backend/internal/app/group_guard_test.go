@@ -94,3 +94,19 @@ func TestTypeSafeJoinReviewDecision(t *testing.T) {
 		t.Fatalf("unexpected result: %s, err=%v", res.Content, err)
 	}
 }
+
+func TestMatchJoinExactAnswer(t *testing.T) {
+	policy := guardPolicy{JoinAnswer: "  通关口令  "}
+	if !matchJoinExactAnswer(policy, "通关口令", nil) {
+		t.Fatal("expected verify message match")
+	}
+	if !matchJoinExactAnswer(policy, "其他", []joinQA{{Question: "口令", Answer: "通关口令"}}) {
+		t.Fatal("expected qa answer match")
+	}
+	if matchJoinExactAnswer(policy, "错误口令", []joinQA{{Question: "口令", Answer: "不对"}}) {
+		t.Fatal("unexpected match for wrong answer")
+	}
+	if matchJoinExactAnswer(guardPolicy{}, "任意", nil) {
+		t.Fatal("empty joinAnswer should never match")
+	}
+}

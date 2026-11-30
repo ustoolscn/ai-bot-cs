@@ -96,6 +96,7 @@ type Settings struct {
 	EvaluationEnabled        bool    `json:"evaluationEnabled"`
 	StaffMiningEnabled       bool    `json:"staffMiningEnabled"`
 	AutoPublishStaff         bool    `json:"autoPublishStaff"`
+	AutoOverwriteKnowledge   bool    `json:"autoOverwriteKnowledge"`
 	AutoPublishMinConfidence float64 `json:"autoPublishMinConfidence"`
 	LearningKnowledgeBaseID  string  `json:"learningKnowledgeBaseId"`
 	GapSimilarity            float64 `json:"gapSimilarity"`
@@ -151,6 +152,7 @@ func DefaultSettings() Settings {
 		EvaluationEnabled:        true,
 		StaffMiningEnabled:       true,
 		AutoPublishStaff:         false,
+		AutoOverwriteKnowledge:   true,
 		AutoPublishMinConfidence: 0.85,
 		GapSimilarity:            0.86,
 

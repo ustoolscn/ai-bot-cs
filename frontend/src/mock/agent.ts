@@ -31,6 +31,7 @@ export const mockAgentSettings: AgentSettings = {
   evaluationEnabled: true,
   staffMiningEnabled: true,
   autoPublishStaff: false,
+  autoOverwriteKnowledge: true,
   autoPublishMinConfidence: 0.85,
   learningKnowledgeBaseId: '',
   gapSimilarity: 0.82,
