@@ -49,11 +49,12 @@ func TestGroupRosterAndGuard(t *testing.T) {
 	}))
 	defer media.Close()
 	deny := false
+	var joinReviews []map[string]any
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/token":
+		switch {
+		case r.URL.Path == "/token":
 			fmt.Fprint(w, `{"access_token":"token"}`)
-		case "/v2/groups/g/info":
+		case r.URL.Path == "/v2/groups/g/info":
 			if r.Method != "GET" || r.Header.Get("Authorization") != "QQBot token" {
 				t.Error("invalid group info request")
 			}
@@ -62,26 +63,35 @@ func TestGroupRosterAndGuard(t *testing.T) {
 				return
 			}
 			fmt.Fprint(w, `{"group_openid":"g","group_name":"QQ 测试群","group_avatar":"https://example.org/g.png"}`)
-		case "/v2/groups/g/join_request_list":
+		case r.URL.Path == "/v2/groups/g/join_request_list":
 			if r.URL.Query().Get("limit") != "50" {
 				t.Error("missing application page size")
 			}
 			fmt.Fprint(w, `{"list":[{"member_openid":"user","username":"Alice","verify_info":{"review_qa_list":[{"question":"q","answer":"a"}]}}],"next_cursor":""}`)
-		case "/v2/groups/g/approval_join_request/review":
+		case r.URL.Path == "/v2/groups/g/approval_join_request/review":
 			var p map[string]any
 			json.NewDecoder(r.Body).Decode(&p)
 			if p["op"] != "decline" || p["reject_reason"] != "reason" || p["add_to_member_blacklist"] != true {
 				t.Errorf("bad decline: %#v", p)
 			}
 			fmt.Fprint(w, "{}")
-		case "/v2/groups/g/messages":
+		case strings.HasPrefix(r.URL.Path, "/v2/groups/g/approval_join_request/"):
+			if r.Method != "POST" {
+				t.Errorf("unexpected method %s", r.Method)
+			}
+			var p map[string]any
+			json.NewDecoder(r.Body).Decode(&p)
+			p["member"] = strings.TrimPrefix(r.URL.Path, "/v2/groups/g/approval_join_request/")
+			joinReviews = append(joinReviews, p)
+			fmt.Fprint(w, "{}")
+		case r.URL.Path == "/v2/groups/g/messages":
 			var p map[string]any
 			json.NewDecoder(r.Body).Decode(&p)
 			if ref, ok := p["message_reference"].(map[string]any); !ok || ref["message_id"] != "own-index" {
 				t.Errorf("bad sent reference: %v", p)
 			}
 			fmt.Fprint(w, `{"id":"out-test","ext_info":{"ref_idx":"out-ref"},"timestamp":"2026-11-24T03:40:00+08:00"}`)
-		case "/v2/groups/g/members":
+		case r.URL.Path == "/v2/groups/g/members":
 			if deny {
 				w.WriteHeader(403)
 				fmt.Fprint(w, `{"code":11253}`)
@@ -92,7 +102,19 @@ func TestGroupRosterAndGuard(t *testing.T) {
 			} else {
 				fmt.Fprint(w, `{"members":[{"member_openid":"silent","username":"未发言成员","member_role":"member"}]}`)
 			}
-		case "/v1/chat/completions":
+		case r.URL.Path == "/v1/systemone":
+			var body struct {
+				State     map[string]any
+				Questions map[string]struct{ Type, Instructions string }
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			rawState, _ := json.Marshal(body.State)
+			prob := 0.0
+			if strings.Contains(string(rawState), "订单号") {
+				prob = 0.95
+			}
+			fmt.Fprintf(w, `{"answers":{"approve":{"type":"noul","noul":%v}},"usage":{"input_tokens":12,"output_tokens":2}}`, prob)
+		case r.URL.Path == "/v1/chat/completions":
 			body, _ := io.ReadAll(r.Body)
 			if bytes.Contains(body, []byte(`"type":"image_url"`)) {
 				if !strings.Contains(string(body), "招揽购买") {
@@ -107,11 +129,11 @@ func TestGroupRosterAndGuard(t *testing.T) {
 				}
 			}
 			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"violation\":true,\"reason\":\"主动招揽群友购买服务\"}"}}]}`)
-		case "/v2/groups/g/messages/keyword", "/v2/groups/g/messages/semantic", "/v2/groups/g/messages/ad":
+		case r.URL.Path == "/v2/groups/g/messages/keyword", r.URL.Path == "/v2/groups/g/messages/semantic", r.URL.Path == "/v2/groups/g/messages/ad":
 			if r.Method != "DELETE" {
 				t.Errorf("unexpected method %s", r.Method)
 			}
-		case "/v2/groups/g/restrict_chat_setting":
+		case r.URL.Path == "/v2/groups/g/restrict_chat_setting":
 			if r.Method == "GET" {
 				fmt.Fprint(w, `{"members":[],"global_rule":{"mode":"none"}}`)
 				return
@@ -122,10 +144,6 @@ func TestGroupRosterAndGuard(t *testing.T) {
 				t.Errorf("invalid mute %v", p)
 			}
 			fmt.Fprint(w, "{}")
-		case "/v2/groups/g/approval_join_request/new":
-			if r.Method != "POST" {
-				t.Errorf("unexpected method %s", r.Method)
-			}
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -246,5 +264,73 @@ func TestGroupRosterAndGuard(t *testing.T) {
 		check(a.processGuardAction(ctx))
 	}
 	count(3, "SELECT count(*) FROM group_guard_actions WHERE event_key='ad' AND status='done'")
+
+	// Configure a TypeSafe decision model for AI join request reviews.
+	var decisionPID, svcID string
+	check(pool.QueryRow(ctx, `INSERT INTO model_profiles(name,provider,kind,base_url,api_key_enc,model,enabled) VALUES('ts-judge','typesafe','decision',$1,$2,'jev-latest',true) RETURNING id::text`, upstream.URL+"/v1", secret).Scan(&decisionPID))
+	check(pool.QueryRow(ctx, `INSERT INTO bot_services(bot_id,name,decision_profile_id) VALUES($1,'入群审核客服',$2) RETURNING id::text`, bot, decisionPID).Scan(&svcID))
+	_, err = pool.Exec(ctx, `UPDATE conversations SET service_id=$2 WHERE id=$1`, cid, svcID)
+	check(err)
+
+	invalidPolicy := policy
+	invalidPolicy.JoinRejectAction = "auto_kick"
+	requestJSON(t, client, "PUT", path+"/guard", invalidPolicy, 400)
+
+	// 1) AI join review with ignore on mismatch.
+	joinReviews = nil
+	policy.JoinRule = "提供订单号或说明购后问题即可通过"
+	policy.JoinRejectAction = "ignore"
+	policy.JoinRejectReason = ""
+	requestJSON(t, client, "PUT", path+"/guard", policy, 200)
+
+	event("join-ai-ok", "GROUP_JOIN_REQUEST", map[string]any{
+		"group_openid":    "g",
+		"member_openid":   "buyer1",
+		"username":        "买家A",
+		"join_request_id": "req-ai-ok",
+		"verify_info": map[string]any{
+			"review_qa_list": []map[string]string{{"question": "请填写验证信息", "answer": "订单号 20261130"}},
+		},
+	})
+	check(a.processJoinReview(ctx))
+	check(a.processGuardAction(ctx))
+	count(1, "SELECT count(*) FROM group_guard_actions WHERE event_key='req-ai-ok' AND kind='approve' AND status='done'")
+
+	event("join-ai-ignore", "GROUP_JOIN_REQUEST", map[string]any{
+		"group_openid":    "g",
+		"member_openid":   "spammer1",
+		"username":        "路人B",
+		"join_request_id": "req-ai-ignore",
+		"verify_info":     map[string]any{"verify_message": "随便看看"},
+	})
+	check(a.processJoinReview(ctx))
+	count(1, "SELECT count(*) FROM group_guard_actions WHERE event_key='req-ai-ignore' AND kind='join_ignore' AND status='skipped'")
+	if len(joinReviews) != 1 || joinReviews[0]["op"] != "approve" || joinReviews[0]["member"] != "buyer1" {
+		t.Fatalf("unexpected QQ join calls during ignore mode: %#v", joinReviews)
+	}
+
+	// 2) AI join review with decline + custom reject reason on mismatch.
+	policy.JoinRejectAction = "decline"
+	policy.JoinRejectReason = "请填写有效订单号"
+	requestJSON(t, client, "PUT", path+"/guard", policy, 200)
+
+	event("join-ai-decline", "GROUP_JOIN_REQUEST", map[string]any{
+		"group_openid":    "g",
+		"member_openid":   "spammer2",
+		"username":        "广告C",
+		"join_request_id": "req-ai-decline",
+		"verify_info":     map[string]any{"verify_message": "加我私聊领福利"},
+	})
+	check(a.processJoinReview(ctx))
+	check(a.processGuardAction(ctx))
+	count(1, "SELECT count(*) FROM group_guard_actions WHERE event_key='req-ai-decline' AND kind='decline' AND status='done' AND detail LIKE '%请填写有效订单号%'")
+	if len(joinReviews) != 2 {
+		t.Fatalf("expected 2 QQ join calls, got %d: %#v", len(joinReviews), joinReviews)
+	}
+	declineCall := joinReviews[1]
+	if declineCall["op"] != "decline" || declineCall["member"] != "spammer2" || declineCall["reject_reason"] != "请填写有效订单号" || declineCall["add_to_member_blacklist"] != false {
+		t.Fatalf("unexpected decline call: %#v", declineCall)
+	}
+
 	requestJSON(t, client, "GET", path+"/guard/actions", nil, 200)
 }

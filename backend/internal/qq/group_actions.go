@@ -19,3 +19,6 @@ func (c *Client) MuteMember(ctx context.Context, group, member string, until tim
 func (c *Client) ApproveJoin(ctx context.Context, group, member, requestID string) error {
 	return c.ReviewApplication(ctx, group, member, requestID, "approve", "", false)
 }
+func (c *Client) DeclineJoin(ctx context.Context, group, member, requestID, reason string, block bool) error {
+	return c.ReviewApplication(ctx, group, member, requestID, "decline", reason, block)
+}

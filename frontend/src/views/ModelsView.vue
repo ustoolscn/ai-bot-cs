@@ -323,7 +323,7 @@ function hasPrice(m: ModelProfile) { return m.kind === 'image' ? m.pricePerImage
 function priceText(m: ModelProfile) { if (!hasPrice(m)) return '未设置'; if (m.kind === 'image') return `¥${m.pricePerImage} / 张`; if (m.kind === 'decision') return m.inputPricePerMillion == null ? '未设置' : `¥${m.inputPricePerMillion}`; const f = (v?: number | null) => v == null ? '—' : '¥' + v; return `${f(m.inputPricePerMillion)} / ${f(m.outputPricePerMillion)}` }
 const groups = computed(() => [
   { kind: 'chat' as const, title: '对话模型', hint: '用来生成回复', empty: '至少需要一个对话模型，机器人才能回复消息。', items: models.value.filter(m => m.kind === 'chat') },
-  { kind: 'decision' as const, title: '判断模型', hint: '只判断群消息要不要回复，比对话模型快、便宜', empty: '可选。添加 TypeSafe 后，到智能体工坊的“辅助模型”里选择。', items: models.value.filter(m => m.kind === 'decision') },
+  { kind: 'decision' as const, title: '判断模型', hint: '判断群消息要不要回复、入群申请是否符合规则，比对话模型快、便宜', empty: '可选。添加 TypeSafe 后，到智能体工坊的“辅助模型”里选择。', items: models.value.filter(m => m.kind === 'decision') },
   { kind: 'embedding' as const, title: 'Embedding 模型', hint: '用来给知识库建索引、检索相关内容', empty: '知识库需要 Embedding 模型才能建索引。', items: models.value.filter(m => m.kind === 'embedding') },
   { kind: 'image' as const, title: '生图模型', hint: '“生成图片”技能使用，在每个 AI 客服里选择用哪一个', empty: '添加后，到 AI 客服的“生图模型”里选择。', items: models.value.filter(m => m.kind === 'image') },
 ])

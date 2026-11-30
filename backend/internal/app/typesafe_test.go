@@ -179,4 +179,7 @@ func TestTypeSafeInboxRouting(t *testing.T) {
 			t.Fatalf("%s needs auxiliary chat, got %s: %v", task, chosen, err)
 		}
 	}
+	if _, chosen, err := a.auxJSONModel(ctx, settings, "", "group_join_review", false); err != nil || chosen != pid {
+		t.Fatalf("group_join_review should use decision model %s, got %s: %v", pid, chosen, err)
+	}
 }

@@ -114,12 +114,13 @@ func (a *App) auxModel(ctx context.Context, s agent.Settings, fallbackProfile st
 	return cl, id, err
 }
 
-// Only text reply decisions can use a structured decision model. Image judgments
-// and group moderation (which needs a written reason) use the auxiliary chat model.
+// Only text reply decisions and join request reviews can use a structured
+// decision model. Image judgments and group moderation (which needs a written
+// reason) use the auxiliary chat model.
 func (a *App) auxJSONModel(ctx context.Context, s agent.Settings, fallbackProfile, task string, hasImages bool) (*openai.Client, string, error) {
-	if id := s.DecisionProfileID; id != "" && (task == "reply_decision" || task == "group_moderation") {
+	if id := s.DecisionProfileID; id != "" && (task == "reply_decision" || task == "group_moderation" || task == "group_join_review") {
 		cl, kind, err := a.loadModel(ctx, id)
-		if err != nil || kind == "chat" || (kind == "decision" && task == "reply_decision" && !hasImages) {
+		if err != nil || kind == "chat" || (kind == "decision" && (task == "reply_decision" || task == "group_join_review") && !hasImages) {
 			return cl, id, err
 		}
 	}

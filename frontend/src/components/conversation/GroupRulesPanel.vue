@@ -4,8 +4,26 @@
       <div><h2>群规则</h2><p>机器人按这些规则自动处理入群申请和群消息。QQ 要求机器人是群管理员才能审批、禁言和撤回普通成员的发言，撤回时限为 2 分钟。</p></div>
     </div>
     <div class="subsection" style="border-top: 0">
-      <div class="subsection-head"><div><h3>入群自动审批</h3><p>新申请的验证消息或问答答案和下面的内容完全一致时自动通过，其他申请留给管理员处理。需要订阅 QQ 群成员事件。</p></div></div>
-      <el-input v-model="form.joinAnswer" maxlength="200" placeholder="留空表示关闭，例如：活动报名口令" style="max-width: 420px" />
+      <div class="subsection-head"><div><h3>入群自动审批</h3><p>收到入群申请时，优先检查精确口令；未配置口令或未命中时，使用判断模型按审核规则判断是否通过。需要订阅 QQ 群成员事件。</p></div></div>
+      <el-form label-position="top">
+        <el-form-item label="AI 入群审核规则">
+          <el-input v-model="form.joinRule" type="textarea" :rows="3" maxlength="2000" placeholder="留空表示不启用 AI 入群审核。例如：说明来意、提供产品订单号或与当前技术主题相关即可通过；纯广告、乱码或空白敷衍不通过。" />
+        </el-form-item>
+        <div class="form-grid">
+          <el-form-item label="精确口令（可选）">
+            <el-input v-model="form.joinAnswer" maxlength="200" placeholder="完全匹配时直接通过，无需调用判断模型，例如：活动报名口令" />
+          </el-form-item>
+          <el-form-item label="不符合规则时的处理">
+            <el-radio-group v-model="form.joinRejectAction">
+              <el-radio value="ignore">不处理（放着留待管理员手动审批）</el-radio>
+              <el-radio value="decline">自动拒绝申请</el-radio>
+            </el-radio-group>
+          </el-form-item>
+        </div>
+        <el-form-item v-if="form.joinRejectAction === 'decline'" label="拒绝时回复内容" style="margin-bottom: 0">
+          <el-input v-model="form.joinRejectReason" maxlength="200" placeholder="选填，将作为拒绝理由回复给申请人，例如：请填写有效订单号或说明来意后再申请" />
+        </el-form-item>
+      </el-form>
     </div>
     <div class="subsection">
       <div class="setting-row" style="padding: 0">
@@ -36,7 +54,7 @@
 
   <section class="panel">
     <div class="panel-head">
-      <div><h2>处理记录</h2><p>最近按群规则执行的审批、撤回、禁言和拉黑。</p></div>
+      <div><h2>处理记录</h2><p>最近按群规则执行的入群审批、撤回、禁言和拉黑。</p></div>
       <el-button :icon="Refresh" @click="loadActions">刷新</el-button>
     </div>
     <el-table :data="actions" max-height="480" empty-text="还没有处理记录">
@@ -59,16 +77,28 @@ import { formatTime } from '@/api/agent'
 
 const props = defineProps<{ conversationId: string }>()
 const url = '/conversations/' + props.conversationId + '/guard'
-type Rules = { enabled: boolean; keywords: string; intent: string; muteMinutes: number; retract: boolean; block: boolean; joinAnswer: string }
-const form = ref<Rules>({ enabled: false, keywords: '', intent: '', muteMinutes: 0, retract: false, block: false, joinAnswer: '' })
+type Rules = { enabled: boolean; keywords: string; intent: string; muteMinutes: number; retract: boolean; block: boolean; joinAnswer: string; joinRule: string; joinRejectAction: 'ignore' | 'decline'; joinRejectReason: string }
+const defaultRules = (): Rules => ({ enabled: false, keywords: '', intent: '', muteMinutes: 0, retract: false, block: false, joinAnswer: '', joinRule: '', joinRejectAction: 'ignore', joinRejectReason: '' })
+const form = ref<Rules>(defaultRules())
 const snapshot = ref(JSON.stringify(form.value))
 const dirty = computed(() => JSON.stringify(form.value) !== snapshot.value)
 const actions = ref<Array<{ kind: string; status: string; userId: string; reason: string; detail: string; createdAt: string }>>([])
 const loading = ref(true)
 const saving = ref(false)
-const labels: Record<string, string> = { approve: '通过入群申请', retract: '撤回消息', mute: '禁言', block: '加入黑名单', review: 'AI 审核', done: '成功', failed: '失败', expired: '已过期', pending: '等待处理', processing: '处理中', skipped: '已跳过', unknown: '待核实' }
+const labels: Record<string, string> = { approve: '通过入群申请', decline: '拒绝入群申请', join_ignore: '入群暂不处理', join_review: '入群 AI 审核', retract: '撤回消息', mute: '禁言', block: '加入黑名单', review: 'AI 审核', done: '成功', failed: '失败', expired: '已过期', pending: '等待处理', processing: '处理中', skipped: '已跳过', unknown: '待核实' }
 function toneOf(status: string) { return status === 'done' ? 'good' : status === 'failed' ? 'bad' : status === 'pending' || status === 'processing' ? 'busy' : 'idle' }
-function apply(value: Rules) { form.value = value; snapshot.value = JSON.stringify(value) }
+function apply(value: Partial<Rules>) {
+  const normalized: Rules = {
+    ...defaultRules(),
+    ...value,
+    joinAnswer: value.joinAnswer || '',
+    joinRule: value.joinRule || '',
+    joinRejectAction: value.joinRejectAction === 'decline' ? 'decline' : 'ignore',
+    joinRejectReason: value.joinRejectReason || '',
+  }
+  form.value = normalized
+  snapshot.value = JSON.stringify(normalized)
+}
 function reset() { form.value = JSON.parse(snapshot.value) }
 
 async function loadActions() {

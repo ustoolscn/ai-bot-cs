@@ -66,7 +66,7 @@ func (a *App) claimAgentJob(ctx context.Context, kinds []string, exclude bool) (
 }
 
 func (a *App) processAgentJob(ctx context.Context) error {
-	j, err := a.claimAgentJob(ctx, []string{"eval_run", "group_review"}, true)
+	j, err := a.claimAgentJob(ctx, []string{"eval_run", "group_review", "group_join_review"}, true)
 	if err != nil {
 		return err
 	}
@@ -91,6 +91,8 @@ func (a *App) runJob(ctx context.Context, j agentJob) error {
 		err = a.ackInteraction(ctx, str("bot"), str("interaction"))
 	case "group_review":
 		err = a.reviewGroupMessage(ctx, str("messageId"))
+	case "group_join_review":
+		err = a.reviewJoinRequest(ctx, j.Payload)
 	case "scheduled_post":
 		err = a.generateScheduledPost(ctx, j.ID)
 	case "blacklist_kick":
@@ -141,6 +143,10 @@ func (a *App) runJob(ctx context.Context, j agentJob) error {
 
 // auxJSON runs the auxiliary model with a system prompt and decodes JSON output.
 func (a *App) auxJSON(ctx context.Context, s agent.Settings, fallbackProfile, runID, messageID, kind, system, user string, out any, images ...domain.ChatContentPart) error {
+	return a.auxJSONWithQuestions(ctx, s, fallbackProfile, runID, messageID, kind, system, user, replyQuestions, out, images...)
+}
+
+func (a *App) auxJSONWithQuestions(ctx context.Context, s agent.Settings, fallbackProfile, runID, messageID, kind, system, user string, questions map[string]string, out any, images ...domain.ChatContentPart) error {
 	cl, pid, err := a.auxJSONModel(ctx, s, fallbackProfile, kind, len(images) > 0)
 	if err != nil {
 		return fmt.Errorf("辅助模型不可用: %w", err)
@@ -150,7 +156,7 @@ func (a *App) auxJSON(ctx context.Context, s agent.Settings, fallbackProfile, ru
 	started := time.Now()
 	var res domain.ChatResult
 	if cl.Provider == "typesafe" {
-		res, err = cl.TypeSafeDecision(cctx, json.RawMessage(user), replyQuestions)
+		res, err = cl.TypeSafeDecision(cctx, json.RawMessage(user), questions)
 	} else {
 		res, err = cl.ChatWith(cctx, []domain.ChatMessage{{Role: "system", Content: system}, {Role: "user", Content: user, Parts: images}}, domain.ChatOptions{DisableWebSearch: true})
 	}

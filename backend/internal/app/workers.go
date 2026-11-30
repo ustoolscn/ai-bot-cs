@@ -22,7 +22,7 @@ func (a *App) RunWorkers(ctx context.Context) {
 	wg.Go(func() { dispatchJobs(ctx, a, "inbox", a.claimInbox, a.handleInbox) })
 	wg.Go(func() { dispatchJobs(ctx, a, "outbox", a.claimOutbox, a.handleOutbox) })
 	wg.Go(func() { dispatchJobs(ctx, a, "group-reviews", a.claimGuardReview, a.runJob) })
-	for name, fn := range map[string]func(context.Context) error{"group-actions": a.processGuardAction, "documents": a.processDocument, "retractions": a.processRetraction, "agent-jobs": a.processAgentJob, "eval": a.processEvalJob} {
+	for name, fn := range map[string]func(context.Context) error{"group-actions": a.processGuardAction, "join-reviews": a.processJoinReview, "documents": a.processDocument, "retractions": a.processRetraction, "agent-jobs": a.processAgentJob, "eval": a.processEvalJob} {
 		name, fn := name, fn
 		wg.Add(1)
 		go func() { defer wg.Done(); a.workerLoop(ctx, name, fn) }()
@@ -70,7 +70,7 @@ func (a *App) processMaintenance(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("读取消息保留设置失败: %w", err)
 	}
-	if _, err = a.db.Exec(ctx, "UPDATE agent_jobs SET status='pending' WHERE kind='group_review' AND status='processing' AND locked_at<now()-interval '5 minutes'"); err != nil {
+	if _, err = a.db.Exec(ctx, "UPDATE agent_jobs SET status='pending' WHERE kind IN ('group_review','group_join_review') AND status='processing' AND locked_at<now()-interval '5 minutes'"); err != nil {
 		return err
 	}
 	if _, err = a.db.Exec(ctx, "UPDATE group_guard_actions SET status='unknown',detail='处理被中断，请核实 QQ 里的实际状态' WHERE status='processing' AND updated_at<now()-interval '5 minutes'"); err != nil {

@@ -55,7 +55,7 @@
           <div class="settings-card cyber-panel">
             <div class="setting-row"><div><strong>简单辅助模型</strong><span>建议选便宜、快的模型。不选则使用接待客服的对话模型</span></div>
               <el-select v-model="settings.auxChatProfileId" clearable placeholder="跟随接待客服的对话模型"><el-option v-for="m in chatModels" :key="m.id" :label="`${m.name} · ${m.model}`" :value="m.id" /></el-select></div>
-            <div class="setting-row"><div><strong>群消息判断模型</strong><span>逐条判断群消息是否需要回复，留空使用简单辅助模型</span></div>
+            <div class="setting-row"><div><strong>群消息判断模型</strong><span>判断群消息是否需要回复，以及审核入群申请；留空使用简单辅助模型</span></div>
               <el-select v-model="settings.decisionProfileId" clearable placeholder="使用简单辅助模型"><el-option v-for="m in decisionCandidates" :key="m.id" :label="m.kind === 'decision' ? `${m.name} · 判断模型` : m.name" :value="m.id" :disabled="m.status === 'offline'" /></el-select></div>
             <div class="setting-row"><div><strong>Embedding 模型</strong><span>用于记忆召回和“没答上的问题”归类</span></div>
               <el-select v-model="settings.embeddingProfileId" clearable placeholder="使用默认 Embedding 配置"><el-option v-for="m in embeddingModels" :key="m.id" :label="`${m.name} · ${m.model}`" :value="m.id" /></el-select></div>
