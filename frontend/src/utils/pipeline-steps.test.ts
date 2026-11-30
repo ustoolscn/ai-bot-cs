@@ -2,33 +2,34 @@ import { describe, expect, it } from 'vitest'
 import { buildLivePipelineSteps, stageToCommandNode } from './pipeline-steps'
 
 describe('pipeline-steps', () => {
-  it('maps live message active in memory recall with done/active/pending steps', () => {
+  it('places context and memory recall before reply decision and tracks live progress', () => {
     const steps = buildLivePipelineSteps({
       isLive: true,
-      activeStage: '记忆召回',
+      activeStage: '判断是否回复',
       timeline: {
         totalMs: null,
         stages: [
           { label: '接收', status: 'success', ms: 0 },
           { label: '接单检查', status: 'success', ms: 18, detail: '会话可接待' },
           { label: '上下文构建', status: 'success', ms: 24, detail: '历史 6 条' },
-          { label: '情绪与意图感知', status: 'success', ms: 410, detail: '平静 · help' },
-          { label: '记忆召回', status: 'processing', ms: null },
+          { label: '记忆召回', status: 'success', ms: 15, detail: '人物记忆 2 条' },
+          { label: '判断是否回复', status: 'processing', ms: null },
         ],
       },
     })
 
+    expect(steps.map(s => s.key)).toEqual(['intake', 'context', 'memory', 'decision', 'emotion', 'knowledge', 'model', 'delivery'])
     expect(steps.find(s => s.key === 'intake')?.status).toBe('done')
-    expect(steps.find(s => s.key === 'decision')?.status).toBe('skipped')
     expect(steps.find(s => s.key === 'context')?.status).toBe('done')
-    expect(steps.find(s => s.key === 'emotion')?.status).toBe('done')
-    expect(steps.find(s => s.key === 'memory')?.status).toBe('active')
+    expect(steps.find(s => s.key === 'memory')?.status).toBe('done')
+    expect(steps.find(s => s.key === 'decision')?.status).toBe('active')
+    expect(steps.find(s => s.key === 'emotion')?.status).toBe('pending')
     expect(steps.find(s => s.key === 'knowledge')?.status).toBe('pending')
     expect(steps.find(s => s.key === 'model')?.status).toBe('pending')
     expect(steps.find(s => s.key === 'delivery')?.status).toBe('pending')
   })
 
-  it('tracks multi-turn model + tool calls and social skip of KB', () => {
+  it('tracks multi-turn model + tool calls and non-business skip of KB', () => {
     const steps = buildLivePipelineSteps({
       isLive: false,
       outcome: 'replied',
@@ -37,9 +38,9 @@ describe('pipeline-steps', () => {
         stages: [
           { label: '接收', status: 'success', ms: 0 },
           { label: '接单检查', status: 'success', ms: 12 },
-          { label: '判断是否回复', status: 'success', ms: 220, detail: '需要回复' },
           { label: '上下文构建', status: 'success', ms: 15 },
           { label: '记忆召回', status: 'success', ms: 45, detail: '人物记忆 3 条，群情景 1 条 · 熟络' },
+          { label: '判断是否回复', status: 'success', ms: 220, detail: '需要回复' },
           { label: '模型生成 · 第 1 轮', status: 'success', ms: 600 },
           { label: '工具 · query_status', status: 'success', ms: 180 },
           { label: '模型生成 · 第 2 轮', status: 'success', ms: 540 },
@@ -49,6 +50,8 @@ describe('pipeline-steps', () => {
       },
     })
 
+    expect(steps.find(s => s.key === 'context')?.status).toBe('done')
+    expect(steps.find(s => s.key === 'memory')?.status).toBe('done')
     expect(steps.find(s => s.key === 'decision')?.status).toBe('done')
     expect(steps.find(s => s.key === 'knowledge')?.status).toBe('skipped')
     const modelStep = steps.find(s => s.key === 'model')

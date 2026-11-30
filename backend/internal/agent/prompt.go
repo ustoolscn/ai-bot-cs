@@ -37,8 +37,11 @@ type SkillPrompt struct {
 type PromptInput struct {
 	Settings           Settings
 	ConversationType   string
-	BusinessPrompt     string // per-conversation system prompt
-	DirectorNotes      string // dynamic companion / persona / emotion / relationship instructions
+	ReplyMode          string // help | empathy | banter | brief_ack
+	IsChimeIn          bool
+	SocialOnly         bool
+	BusinessPrompt     string // per-conversation business scope & instructions (no conflicting persona)
+	DirectorNotes      string // dynamic per-turn state, emotion & relationship modulation
 	SenderName         string
 	SenderIsStaff      bool
 	Now                time.Time
@@ -53,90 +56,116 @@ type PromptInput struct {
 	WebSearchAvailable bool
 }
 
-// BuildSystemPrompt assembles the system messages in priority order.
+// BuildSystemPrompt assembles a clean two-part system prompt:
+//   - Part 1 (static, prompt-cache friendly): unified core persona, anti-repetition
+//     & natural conversation rules, few-shot examples, business boundary, and
+//     capability instructions (only when active for this turn).
+//   - Part 2 (dynamic per-turn): scene & length budget, dynamic mode/emotion
+//     modulation, deduplicated silent background memories, and turn-specific
+//     retrieved knowledge/live data.
 func BuildSystemPrompt(in PromptInput) []string {
 	s := in.Settings
-	var out []string
-	var b strings.Builder
-	if name := strings.TrimSpace(s.PersonaName); name != "" {
-		fmt.Fprintf(&b, "你的名字是“%s”。\n", name)
+	mode := NormalizeReplyMode(in.ReplyMode)
+	businessActive := IsBusinessReplyMode(mode, in.SocialOnly)
+
+	// --- Part 1: Static core persona & capabilities ---
+	var p1 strings.Builder
+	if core := BuildCorePersona(s); core != "" {
+		p1.WriteString(core)
 	}
-	b.WriteString(strings.TrimSpace(s.StylePrompt))
-	limit := s.ReplyChars(in.ConversationType)
-	scene := "私聊"
-	if in.ConversationType == "group" {
-		scene = "群聊"
-	}
-	fmt.Fprintf(&b, "\n\n当前场景：QQ%s。回复尽量控制在 %d 字以内。", scene, limit)
-	if in.ConversationType == "group" {
-		b.WriteString("群里有多人发言，仅回答当前消息的意图。历史用于理解指代或明确的追问；当前用户换了话题或在反馈之前的回答时，回应新话题或反馈，不重答历史问题。")
-	}
-	if !in.Now.IsZero() {
-		fmt.Fprintf(&b, "\n当前时间：%s。", in.Now.Format("2006-01-02 15:04"))
-	}
-	b.WriteString("\n链接直接写完整地址，地址中不要插入空格或换行。需要发送已有图片时使用 [IMAGE]https://公开图片地址[/IMAGE]，每次最多一张。")
-	if bp := strings.TrimSpace(in.BusinessPrompt); bp != "" {
-		b.WriteString("\n\n业务说明：\n" + bp)
-	}
-	out = append(out, b.String())
+	p1.WriteString("\n\n【对话自然度与防复读规范】\n")
+	p1.WriteString("1. 严禁复读：检查你最近 1～2 条已发消息，已经提过的用户背景/数字、已经给过的建议/模型/价格，除非对方明确追问细节，否则本轮禁止换个说法再说一遍。\n")
+	p1.WriteString("2. 节奏对等：顺着对方最新这句话自然往前接；对方只发一句简短感慨、吐槽或附和时，1 句话点到为止，不要硬凑字数、不要机械套用“先复述现状再给建议”的两段式模板、不要每条结尾强行反问。\n")
+	p1.WriteString("3. 事实与格式：业务事实（价格、状态、故障、文档）严格以工具和知识库为准，不瞎编；链接直接写完整地址且不插空格换行；需要发送已有图片时使用 [IMAGE]https://公开图片地址[/IMAGE]，每次最多一张。")
 
 	if len(s.Examples) > 0 {
 		var e strings.Builder
-		e.WriteString("以下是本平台客服的真实回复示例，请模仿这种语气和长度（不要照抄内容）：")
 		for _, ex := range s.Examples {
 			if strings.TrimSpace(ex.Question) == "" || strings.TrimSpace(ex.Answer) == "" {
 				continue
 			}
-			fmt.Fprintf(&e, "\n用户：%s\n客服：%s", strings.TrimSpace(ex.Question), strings.TrimSpace(ex.Answer))
+			fmt.Fprintf(&e, "\n用户：%s\n回复：%s", strings.TrimSpace(ex.Question), strings.TrimSpace(ex.Answer))
 		}
-		out = append(out, e.String())
+		if e.Len() > 0 {
+			p1.WriteString("\n\n【语气示例（仅参考口吻和长度，不要照抄内容）】" + e.String())
+		}
 	}
 
-	if len(in.Skills) > 0 {
+	if bp := strings.TrimSpace(in.BusinessPrompt); bp != "" {
+		p1.WriteString("\n\n【业务职责与场景边界】\n" + bp)
+	}
+
+	if businessActive && len(in.Skills) > 0 {
 		var k strings.Builder
-		k.WriteString("你掌握以下技能，遇到对应情况时按技能说明处理：")
+		k.WriteString("\n\n【可用技能（仅遇到对应业务需求时使用）】")
 		for _, sk := range in.Skills {
-			fmt.Fprintf(&k, "\n\n【%s】适用：%s\n%s", sk.Name, strings.TrimSpace(sk.Description), strings.TrimSpace(sk.Instructions))
+			fmt.Fprintf(&k, "\n- 【%s】适用：%s\n  %s", sk.Name, strings.TrimSpace(sk.Description), strings.TrimSpace(sk.Instructions))
 		}
-		out = append(out, k.String())
+		p1.WriteString(k.String())
 	}
 
-	if in.LiveSnapshot != "" {
-		out = append(out, "网站实时信息（自动同步，仅在相关时使用）：\n"+in.LiveSnapshot)
+	if in.WebSearchAvailable {
+		p1.WriteString("\n\n【联网搜索】本轮已开启内置联网搜索。涉及最新新闻、天气、公开公告等时效信息或用户要求上网核实时，先联网查询再回答并提供来源；未查到时直说。")
+	}
+	if businessActive && in.ToolsAvailable {
+		p1.WriteString("\n\n【业务工具规范】你可以调用工具获取实时数据或执行操作。复杂说明优先用临时网页并发回完整链接，需要突出重点时可生成图片。分组或服务状态必须调用状态工具并按配置附状态图。仅当用户明确询问报价、推荐模型或比较性价比时，逐一查询候选模型，按适用分组的最终单价比较；报价须说明分组，实际美元价=基础价×分组倍率（工具中已乘倍率的数字勿重复乘），英文报美元、中文按 1 美元=7 元人民币换算。拿到工具结果后用自己的话简短回答。")
+	}
+
+	// --- Part 2: Dynamic per-turn state, deduplicated memory & retrieved context ---
+	var p2 strings.Builder
+	scene := "私聊"
+	if in.ConversationType == "group" {
+		scene = "群聊"
+	}
+	limit := TargetReplyChars(s, in.ConversationType, mode, in.IsChimeIn)
+	fmt.Fprintf(&p2, "【本轮上下文】\n- 场景：QQ%s；建议长度：%d 字以内。", scene, limit)
+	if !in.Now.IsZero() {
+		fmt.Fprintf(&p2, "当前时间：%s。", in.Now.Format("2006-01-02 15:04"))
+	}
+	if in.ConversationType == "group" {
+		p2.WriteString("\n- 群聊聚焦：群里多人发言，只回应当前消息的意图；历史用于理解指代或追问，换话题或反馈前文时不重答历史问题。")
+	}
+	if in.SenderName != "" {
+		fmt.Fprintf(&p2, "\n- 当前发言人：%s", in.SenderName)
+		if in.SenderIsStaff {
+			p2.WriteString("（平台官方客服/管理员）")
+		}
+		p2.WriteString("。")
 	}
 
 	if dn := strings.TrimSpace(in.DirectorNotes); dn != "" {
-		out = append(out, dn)
+		p2.WriteString("\n\n" + dn)
+	} else if mode != "help" || in.IsChimeIn {
+		switch {
+		case in.IsChimeIn:
+			p2.WriteString("\n\n【本轮模式】群聊自然搭茬，1 句话说完，不给业务建议。")
+		case mode == "brief_ack":
+			p2.WriteString("\n\n【本轮模式】简短应和，1 句话点到为止（25 字以内），不复述前情、不再给建议、不强行反问。")
+		case mode == "empathy":
+			p2.WriteString("\n\n【本轮模式】情绪接话，1 句自然回应即可，不急着给一堆建议，不套两段式。")
+		case mode == "banter":
+			p2.WriteString("\n\n【本轮模式】日常闲聊，像真人朋友轻松接话 1～2 句，不硬往产品上扯。")
+		}
 	}
 
+	// Unified silent background section (group vibe/memories + user impression + out-of-window summary)
+	var bg strings.Builder
 	if in.ConversationType == "group" && (len(in.GroupMemories) > 0 || strings.TrimSpace(in.GroupVibe) != "") {
-		var gm strings.Builder
-		gm.WriteString("本群近期氛围与共同记忆（供你自然融入群聊语境，不要生硬背诵）：")
 		if v := strings.TrimSpace(in.GroupVibe); v != "" {
-			fmt.Fprintf(&gm, "\n- 当前群氛围：%s", v)
+			fmt.Fprintf(&bg, "\n- 本群氛围：%s", v)
 		}
 		for _, item := range in.GroupMemories {
 			prefix := ""
 			if item.EventDate != "" {
 				prefix = item.EventDate + " · "
 			}
-			fmt.Fprintf(&gm, "\n- %s%s", prefix, item.Content)
+			fmt.Fprintf(&bg, "\n- 群近期话题：%s%s", prefix, item.Content)
 		}
-		out = append(out, gm.String())
-	}
-
-	var u strings.Builder
-	if in.SenderName != "" {
-		fmt.Fprintf(&u, "当前提问用户：%s。", in.SenderName)
-	}
-	if in.SenderIsStaff {
-		u.WriteString("该用户是平台官方客服/管理员。")
 	}
 	if len(in.Memories) > 0 {
-		u.WriteString("\n关于这位群友你记住的信息（跨群/私聊共享，可能随时间变化；像朋友自然想起一样带出，不要说“根据记录”）：")
 		for _, m := range in.Memories {
 			if m.Kind == "profile" {
-				fmt.Fprintf(&u, "\n- %s", m.Content)
+				fmt.Fprintf(&bg, "\n- %s", m.Content)
 				continue
 			}
 			var tags []string
@@ -163,30 +192,43 @@ func BuildSystemPrompt(in PromptInput) []string {
 				tags = append(tags, m.SourceWhere)
 			}
 			if len(tags) > 0 {
-				fmt.Fprintf(&u, "\n- [%s] %s", strings.Join(tags, "/"), m.Content)
+				fmt.Fprintf(&bg, "\n- [%s] %s", strings.Join(tags, "/"), m.Content)
 			} else {
-				fmt.Fprintf(&u, "\n- %s", m.Content)
+				fmt.Fprintf(&bg, "\n- %s", m.Content)
 			}
 		}
 	}
-	if in.Summary != "" {
-		u.WriteString("\n此前对话摘要：\n" + in.Summary)
+	if summary := strings.TrimSpace(in.Summary); summary != "" {
+		fmt.Fprintf(&bg, "\n- 更早对话前情摘要：%s", summary)
 	}
-	if u.Len() > 0 {
-		out = append(out, strings.TrimSpace(u.String()))
+	if bg.Len() > 0 {
+		p2.WriteString("\n\n【静默背景参考（仅供心里有数，禁止为了证明记得而复述；近期聊天刚提过的细节不要再重复，绝不说“根据记录/画像”）】" + bg.String())
 	}
 
-	if in.Knowledge != "" {
-		out = append(out, "知识库检索结果（仅在相关时使用；只挑与问题直接相关的一两点回答，不要复述整段资料；若多条资料存在时间先后或结论冲突，以更新时间最新者及实时工具查询结果为准）：\n"+in.Knowledge)
+	if businessActive && strings.TrimSpace(in.LiveSnapshot) != "" {
+		p2.WriteString("\n\n【网站实时信息（仅在直接相关时使用）】\n" + strings.TrimSpace(in.LiveSnapshot))
 	}
-	if in.WebSearchAvailable {
-		out = append(out, "本轮已开启模型的内置联网搜索。涉及最新新闻、天气、公开公告等时效信息，或用户要求上网核实时，先联网查询，再根据检索结果回答并提供来源。未查到时说明具体情况。")
+	if businessActive && strings.TrimSpace(in.Knowledge) != "" {
+		p2.WriteString("\n\n【知识库检索结果（只挑与当前新问题直接相关的一两点简短回答，不要复述整段资料；若有冲突以更新时间最新者及实时工具为准）】\n" + strings.TrimSpace(in.Knowledge))
 	}
-	if in.ToolsAvailable {
-		out = append(out, "你可以调用工具获取实时数据或执行操作。复杂说明主动优先用临时网页并发回完整链接，需要突出重点时可生成图片。分组或服务状态必须调用状态工具，并按客服配置附状态图。推荐模型或比较性价比前，逐一查询适合任务的候选模型，按适用分组的最终输入、输出单价和预期用量比较。报价必须说明分组，实际美元价格=基础价×分组倍率，工具中已乘倍率的数字不能重复乘。英文提问报美元，中文提问按1美元=7元人民币换算。需要时先调用工具，拿到结果后再用自己的话简短回答。")
+
+	out := []string{strings.TrimSpace(p1.String())}
+	if dyn := strings.TrimSpace(p2.String()); dyn != "" {
+		out = append(out, dyn)
 	}
 	return out
 }
+
+// StaffStyleMergePrompt compiles a bot's existing base persona style together
+// with newly learned official-staff speaking habits into a single coherent,
+// non-contradictory style prompt.
+const StaffStyleMergePrompt = `你是 AI 客服人格编辑。你将收到某个 AI 客服的“当前核心说话风格”以及“从本群真人官方客服历史消息提炼出的表达习惯”。
+请把两者融合编译成【唯一一份】完整、自然、内部绝不自相矛盾的说话风格提示词。
+要求：
+1. 保持同一个完整人格：保留当前核心风格的身份定位、原则底线与基本性格，同时自然吸收真人客服的口吻、句长节奏、称呼习惯和解释方式。
+2. 消除一切冲突：若新学到的习惯与原风格有局部差异（例如原风格较书面而真人客服更口语简短），以更自然、贴近真人群聊的统一表述直接融合改写，绝不要并排写两条矛盾规则。
+3. 严禁写入具体业务事实、价格、活动时间、个人隐私或一次性案例，只保留“怎么说话”的风格与原则。
+4. 控制在 500 字以内，直接输出融合后的完整风格提示词正文，不要加解释或标题。`
 
 // RewritePrompt asks a model to rewrite the latest message into a standalone query.
 const RewritePrompt = `你负责把客服对话中用户的最新一句话改写成一个可以独立理解、适合检索知识库的问题。

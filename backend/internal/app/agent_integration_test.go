@@ -134,7 +134,7 @@ func (m *agentMock) handleChat(w http.ResponseWriter, body []byte) {
 			reply(`{"reply":true,"needsWebSearch":true}`, nil)
 			return
 		}
-		if (strings.Contains(input.Current, "那价格多少") && aliceAskedAboutVIP && input.BotName == "小花" && input.Persona == "接入小助手" && input.Style == "使用更新后的表达习惯") || strings.Contains(input.Current, "发成网页截图") || strings.Contains(input.Current, "我要人工") {
+		if (strings.Contains(input.Current, "那价格多少") && aliceAskedAboutVIP && input.BotName == "小花" && input.Persona == "接入小助手" && strings.Contains(input.Style, "使用更新后的表达习惯")) || strings.Contains(input.Current, "发成网页截图") || strings.Contains(input.Current, "我要人工") {
 			reply(`{"reply":true}`, nil)
 		} else {
 			reply(`{"reply":false}`, nil)
@@ -143,6 +143,10 @@ func (m *agentMock) handleChat(w http.ResponseWriter, body []byte) {
 	case bytes.Contains(body, []byte("分析客服样本的表达风格")):
 		aux("staff_style")
 		reply("语气自然亲切，先说结论，再补充一步操作。", nil)
+		return
+	case bytes.Contains(body, []byte("AI 客服人格编辑")):
+		aux("staff_style_merge")
+		reply("你是平台的在线客服，语气自然亲切，先说结论，再补充一步操作，不重复啰嗦。", nil)
 		return
 	case bytes.Contains(body, []byte("可以独立理解")):
 		aux("rewrite")
@@ -487,8 +491,9 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		return n == 4, nilIfNoRows(err)
 	})
 	learned := dataMap(t, requestJSON(t, client, http.MethodGet, server.URL+"/api/conversations/"+convID+"/staff-learning", nil, http.StatusOK))
-	if learned["sampleCount"] != float64(4) || !strings.Contains(fmt.Sprint(learned["style"]), "先说结论") || !strings.Contains(application.staffStylePrompt(ctx, convID), "先说结论") {
-		t.Fatalf("staff learning API: %#v", learned)
+	effSettings, _, _, _ := application.conversationAgent(ctx, convID, application.agentSettings(ctx))
+	if learned["sampleCount"] != float64(4) || !strings.Contains(fmt.Sprint(learned["style"]), "先说结论") || !strings.Contains(effSettings.StylePrompt, "先说结论") {
+		t.Fatalf("staff learning API: %#v, absorbed style: %q", learned, effSettings.StylePrompt)
 	}
 	approved := requestJSON(t, client, http.MethodPost, server.URL+"/api/knowledge/candidates/"+candidateID+"/approve", map[string]any{
 		"knowledgeBaseId": kbID, "question": "充值多久到账", "aliases": []string{"充值没到账"}, "answer": "一般 5 分钟内到账",

@@ -36,15 +36,14 @@
           <div class="settings-card cyber-panel">
             <h3>上下文</h3>
             <div class="setting-row"><div><strong>历史消息 token 预算</strong><span>从新到旧装入历史消息，直到用完预算</span></div><el-input-number v-model="settings.historyTokenBudget" :min="200" :max="32000" :step="100" /></div>
-            <div class="setting-row"><div><strong>群聊只看提问人的对话</strong><span>只带上当前提问用户和官方客服的发言，不被其他人的闲聊干扰</span></div><el-switch v-model="settings.groupThreadMode" /></div>
             <div class="setting-row"><div><strong>检索前改写问题</strong><span>结合上下文把“那这个呢”改写成完整问题，知识库更容易搜到</span></div><el-switch v-model="settings.rewriteQuery" /></div>
-            <div class="setting-row"><div><strong>超长历史自动摘要</strong><span>超出预算的旧消息压缩成摘要，而不是直接丢掉</span></div><el-switch v-model="settings.summaryEnabled" /></div>
+            <div class="setting-row"><div><strong>超长历史自动摘要</strong><span>超出预算的旧消息压缩成摘要，仅在窗口截断时补充前情</span></div><el-switch v-model="settings.summaryEnabled" /></div>
           </div>
           <div class="settings-card cyber-panel">
             <h3>长期记忆（全系统跨机器人共享）</h3>
-            <div class="setting-row"><div><strong>记住用户的关键信息</strong><span>每轮对话后提取事实、偏好、共同经历与老梗，跨群聊、私聊与不同机器人统一关联（支持 QQ UnionID 自动融合及手动合并）</span></div><el-switch v-model="settings.memoryEnabled" /></div>
+            <div class="setting-row"><div><strong>记住用户的关键信息</strong><span>回复判断前即装配去重后的静默背景，跨群聊、私聊与不同机器人统一关联（支持 QQ UnionID 自动融合及手动合并）</span></div><el-switch v-model="settings.memoryEnabled" /></div>
             <div class="setting-row"><div><strong>每次回复最多带入几条记忆</strong></div><el-input-number v-model="settings.maxMemories" :min="1" :max="30" :disabled="!settings.memoryEnabled" /></div>
-            <div v-if="settings.companion" class="setting-row"><div><strong>全局默认陪伴与拟人导演层</strong><span>启用实时情绪预判、群聊主动搭茬、动态打字延迟与慢通道反思</span></div><el-switch v-model="settings.companion.enabled" /></div>
+            <div v-if="settings.companion" class="setting-row"><div><strong>全局默认互动与陪伴机制</strong><span>启用实时情绪与模式感知、群聊主动搭茬、动态打字延迟与慢通道反思</span></div><el-switch v-model="settings.companion.enabled" /></div>
             <div v-if="settings.companion?.enabled" class="setting-row"><div><strong>私聊发送“正在输入”状态</strong><span>需 QQ 机器人已开通输入状态权限</span></div><el-switch v-model="settings.companion.typingIndicator" /></div>
             <p class="form-tip" style="margin-top: 12px">系统已在底层预留 QQ UnionID 全局锚点；若当前未开通 UnionID 权限，可在“记忆星图”页面手动合并同一用户的跨群/私聊身份。</p>
           </div>

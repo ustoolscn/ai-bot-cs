@@ -353,7 +353,20 @@ export interface Member { userId: string; displayName: string; avatar?: string; 
 export interface BlockedAction { id: string; conversationId: string; status: 'pending' | 'kicked' | 'failed' | 'disabled'; attempts: number; error: string; lastAttemptAt: string | null; updatedAt: string }
 export interface BlockedUser { id: string; botId: string; botName: string; conversationId: string | null; userId: string; displayName: string; reason: string; autoKick: boolean; createdAt: string; actions: BlockedAction[] }
 export interface StaffLearningJob { id: string; status: 'pending' | 'processing' | 'completed' | 'failed'; attempts: number; error: string; updatedAt: string }
-export interface StaffLearning { staff: Array<{ userId: string; displayName: string; availableMessages: number }>; style: string; sampleCount: number; sourceMessageIds: string[]; learnedAt: string | null; source: string; job: StaffLearningJob | null }
+export interface StaffLearning {
+  staff: Array<{ userId: string; displayName: string; availableMessages: number }>
+  style: string
+  sampleCount: number
+  sourceMessageIds: string[]
+  learnedAt: string | null
+  source: string
+  job: StaffLearningJob | null
+  targetKind?: 'service' | 'global'
+  targetServiceId?: string
+  targetBotId?: string
+  targetName?: string
+  absorbedStyle?: string
+}
 export interface EvalCase { id?: string; question: string; expected: string; source?: string; enabled: boolean }
 export interface EvalRun { id: string; name: string; chatProfileName: string; status: string; total: number; completed: number; avgScore?: number; avgLength?: number; error?: string; createdAt: string; finishedAt?: string }
 export interface EvalResult { id: string; question: string; expected: string; answer: string; score?: number; verdict: string; toolsUsed: string[]; latencyMs: number; error?: string }
@@ -460,6 +473,7 @@ export const agentApi = {
     setStaff: (conversationId: string, userId: string, isStaff: boolean) => request<{ updated: boolean }>({ method: 'PUT', url: `/conversations/${conversationId}/members/${encodeURIComponent(userId)}`, data: { isStaff } }),
     staffLearning: (conversationId: string) => request<StaffLearning>({ url: `/conversations/${conversationId}/staff-learning` }),
     startStaffLearning: (conversationId: string) => request<{ jobId: string; source: string; maxMessages: number }>({ method: 'POST', url: `/conversations/${conversationId}/staff-learning`, data: {} }),
+    applyStaffLearning: (conversationId: string) => request<{ applied: boolean; targetKind: string; targetServiceId?: string; targetName: string; absorbedStyle: string }>({ method: 'POST', url: `/conversations/${conversationId}/staff-learning/apply`, data: {} }),
     summaries: (conversationId: string) => request<Array<{ scope: string; summary: string; updatedAt: string }>>({ url: `/conversations/${conversationId}/summaries` }),
   },
   blacklist: {

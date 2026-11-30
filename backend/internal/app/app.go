@@ -188,6 +188,7 @@ func (a *App) Router() http.Handler {
 	auth.DELETE("/blocked-users/:id", a.deleteBlockedUser)
 	auth.GET("/conversations/:id/staff-learning", a.getStaffLearning)
 	auth.POST("/conversations/:id/staff-learning", a.startStaffLearning)
+	auth.POST("/conversations/:id/staff-learning/apply", a.applyStaffLearning)
 	auth.GET("/conversations/:id/delivery/options", a.qqDeliveryOptions)
 	auth.GET("/conversations/:id/delivery/assets", a.qqAssets)
 	auth.POST("/conversations/:id/delivery/upload", a.qqUpload)

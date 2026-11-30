@@ -68,3 +68,35 @@ func TestMoodInertiaAndChimeInGuard(t *testing.T) {
 		t.Fatalf("expected unblocked chime-in, got %s", reason)
 	}
 }
+
+func TestDedupeMemoriesForPrompt(t *testing.T) {
+	recent := []agent.Turn{
+		{Role: "user", Content: "软件才卖几套还砸了七千块算力钱，有没有优惠活动"},
+		{Role: "assistant", Content: "现在真没活动，软件才卖几套还砸了七千确实肉疼，认准 claude-sonnet-5-5 走 CC特惠最省"},
+	}
+	mems := []agent.Memory{
+		{Kind: "profile", Content: "人物长期印象：独立开发者，喜欢用 Go 写后端工具，说话直爽。"},
+		{ID: "m1", Kind: "fact", Content: "2026-11-30 · 软件才卖几套还砸了七千块算力钱"},
+		{ID: "m2", Kind: "preference", Content: "2026-11-20 · 独立开发者，喜欢用 Go 写后端工具"},
+		{ID: "m3", Kind: "episode", Content: "2026-11-18 · 上周熬夜把接口限流问题修好了"},
+		{ID: "m4", Kind: "fact", Content: "2026-11-15 · 平时在深圳办公，习惯晚上写代码"},
+	}
+
+	helpView := dedupeMemoriesForPrompt(mems, recent, "help")
+	if len(helpView) != 3 {
+		t.Fatalf("expected profile + 2 non-redundant memories, got %#v", helpView)
+	}
+	for _, m := range helpView {
+		if m.ID == "m1" {
+			t.Fatalf("memory already discussed in recent turns must be filtered out: %#v", helpView)
+		}
+		if m.ID == "m2" {
+			t.Fatalf("memory already covered by profile must be filtered out: %#v", helpView)
+		}
+	}
+
+	briefView := dedupeMemoriesForPrompt(mems, recent, "brief_ack")
+	if len(briefView) > 1 {
+		t.Fatalf("brief_ack should inject at most 1 non-redundant memory without profile wall, got %#v", briefView)
+	}
+}

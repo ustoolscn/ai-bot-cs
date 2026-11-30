@@ -2,8 +2,8 @@
   <section v-loading="learningLoading" class="panel">
     <div class="panel-head">
       <div>
-        <h2>客服语气学习</h2>
-        <p>把群里的真人客服标记为“官方客服”后，AI 会模仿他们的说话方式，他们的回答会进入知识库的待审核列表。</p>
+        <h2>客服语气学习（全局吸收）</h2>
+        <p>把群里的真人客服标记为“官方客服”后，AI 提炼的表达习惯会自动融合吸收到接待客服的统一「客服人格」中（不再作为第二套风格冲突拼接）；他们的业务回答会进入知识库待审核列表。</p>
       </div>
       <span v-if="jobStatus" class="pill" :class="jobStatus.tone">{{ jobStatus.text }}</span>
     </div>
@@ -11,11 +11,19 @@
       <template v-if="learning?.staff.length">
         <div class="fact-row" style="margin-bottom: 12px">
           <span v-for="s in learning.staff" :key="s.userId"><strong>{{ s.displayName || s.userId }}</strong> · {{ s.availableMessages }} 条发言</span>
+          <span v-if="learning.targetName">融合目标：<strong>{{ learning.targetName }}</strong></span>
         </div>
-        <div v-if="learning.style" class="content-box">{{ learning.style }}</div>
-        <p v-else class="muted">{{ jobRunning ? '正在阅读客服的历史发言，通常一两分钟就好。' : learning.job?.status === 'failed' ? `上次学习没成功：${learning.job.error || '原因未知'}。可以再试一次。` : '还没有学到语气。点“开始学习”让 AI 读一遍客服的历史发言。' }}</p>
+        <template v-if="learning.style">
+          <p class="muted" style="margin: 0 0 6px; font-size: 12px">本群提炼的客服表达习惯：</p>
+          <div class="content-box">{{ learning.style }}</div>
+          <template v-if="learning.absorbedStyle">
+            <p class="muted" style="margin: 12px 0 6px; font-size: 12px">当前「{{ learning.targetName || '客服' }}」统一说话风格（已融合生效）：</p>
+            <div class="content-box">{{ learning.absorbedStyle }}</div>
+          </template>
+        </template>
+        <p v-else class="muted">{{ jobRunning ? '正在阅读客服的历史发言并融合进客服人格，通常一两分钟就好。' : learning.job?.status === 'failed' ? `上次学习没成功：${learning.job.error || '原因未知'}。可以再试一次。` : '还没有学到语气。点“开始学习”让 AI 读一遍客服的历史发言并吸收到统一客服人格。' }}</p>
       </template>
-      <p v-else class="muted">在下面的成员列表里打开“官方客服”开关，AI 就会开始学习这些人的语气和回答。</p>
+      <p v-else class="muted">在下面的成员列表里打开“官方客服”开关，AI 就会学习这些人的语气（融合进统一客服人格）和业务回答。</p>
     </div>
     <div class="panel-foot">
       <span class="note">
@@ -23,7 +31,8 @@
         只能学习机器人进群后收到的消息，QQ 不提供补拉历史记录的接口。
       </span>
       <el-button v-if="isGroup" @click="openCandidates">查看本群学到的知识</el-button>
-      <el-button v-if="learning?.staff.length" type="primary" :loading="starting || jobRunning" @click="startLearning">{{ learning.learnedAt ? '重新学习' : '开始学习' }}</el-button>
+      <el-button v-if="learning?.style" :loading="applying" @click="applyLearning">重新融合到客服人格</el-button>
+      <el-button v-if="learning?.staff.length" type="primary" :loading="starting || jobRunning" @click="startLearning">{{ learning.learnedAt ? '重新学习并融合' : '开始学习' }}</el-button>
     </div>
   </section>
 
@@ -95,6 +104,7 @@ const filter = ref('')
 const learning = ref<StaffLearning | null>(null)
 const learningLoading = ref(false)
 const starting = ref(false)
+const applying = ref(false)
 const memDialog = ref(false)
 const memUser = ref('')
 const mems = ref<Memory[]>([])
@@ -146,9 +156,18 @@ async function loadLearning(showSpinner = false) {
 }
 async function startLearning() {
   starting.value = true
-  try { await agentApi.members.startStaffLearning(props.conversationId); ElMessage.success('已开始学习'); await loadLearning() }
+  try { await agentApi.members.startStaffLearning(props.conversationId); ElMessage.success('已开始学习并将在完成后自动融合到客服人格'); await loadLearning() }
   catch (e) { ElMessage.error(e instanceof Error ? e.message : '启动失败') }
   finally { starting.value = false }
+}
+async function applyLearning() {
+  applying.value = true
+  try {
+    const res = await agentApi.members.applyStaffLearning(props.conversationId)
+    ElMessage.success(`已融合到「${res.targetName}」的统一客服人格`)
+    await loadLearning()
+  } catch (e) { ElMessage.error(e instanceof Error ? e.message : '融合失败') }
+  finally { applying.value = false }
 }
 async function toggle(row: Member) {
   try {

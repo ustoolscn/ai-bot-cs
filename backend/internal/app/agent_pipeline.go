@@ -180,12 +180,43 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			return a.retryInbox(ctx, j, err)
 		}
 	}
+	// Stage A (BEFORE reply decision): Working memory & conversation summary loading.
+	contextStarted := time.Now()
+	finishContext := a.startStage(ctx, j.MessageID, "上下文构建")
+	scope := threadScope(j.ConversationType, senderID, settings)
+	turns, oldestKept, dropped := a.loadHistory(ctx, j.ConversationID, j.MessageID, eventAt, scope, settings, contextHistoryLimit(j.ContextLimit))
+	var summary string
+	if settings.SummaryEnabled {
+		if dropped > 0 {
+			_ = a.db.QueryRow(ctx, "SELECT summary FROM conversation_summaries WHERE conversation_id=$1 AND scope_key=$2", j.ConversationID, scope).Scan(&summary)
+			if !oldestKept.IsZero() && profileID != "" {
+				a.enqueueJob(ctx, "summarize", map[string]any{"conversationId": j.ConversationID, "scope": scope, "until": oldestKept, "botId": j.BotID, "profileId": profileID}, "summarize:"+j.ConversationID+":"+scope)
+			}
+		}
+	}
+	finishContext(formatContextStageDetail(len(turns), strings.TrimSpace(summary) != ""), nil)
+
+	// Stage B (BEFORE reply decision): Fast DB-only subject identity, cognitive memories & group episodic recall.
+	var bundle subjectContextBundle
+	if (settings.MemoryEnabled && senderID != "") || j.ConversationType == "group" {
+		finishMemory := a.startStage(ctx, j.MessageID, "记忆召回")
+		if settings.MemoryEnabled && senderID != "" {
+			bundle = a.loadSubjectContextFast(ctx, settings, j.BotID, j.ConversationID, j.ConversationType, senderID, senderName)
+		} else if j.ConversationType == "group" {
+			bundle.GroupMemories, bundle.GroupVibe = a.loadGroupMemories(ctx, j.ConversationID, 5)
+		}
+		finishMemory(formatMemoryStageDetail(bundle), nil)
+	}
+	botMood := a.loadBotMood(ctx, botMoodScope(j.ConversationID, j.BotID))
+	contextLatency := time.Since(contextStarted).Milliseconds()
+
 	requireWebSearch := false
 	skipKB := len(imageParts) == 0 && socialOnly(j.Content)
 	var perception TurnPerception
 	perception.SocialOnly = skipKB
 	perception.normalize(skipKB)
 	ranGroupDecision := false
+	unifiedPersona := agent.BuildCorePersona(settings)
 	if j.ConversationType == "group" && (j.TriggerMode == "smart" || j.TriggerMode == "always") {
 		ranGroupDecision = true
 		finish := a.startStage(ctx, j.MessageID, "判断是否回复")
@@ -204,10 +235,10 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		// Quotes, mentions of others and other QQ elements stay with the contextual judge.
 		calledByName := j.Content == strings.TrimSpace(originalQuestion) && directNameCall(originalQuestion, recent, settings.PersonaName, botName)
 		personaName := firstNonEmpty(strings.TrimSpace(settings.PersonaName), botName, agent.DefaultSettings().PersonaName)
-		input, _ := json.Marshal(map[string]any{
+		decisionPayload := map[string]any{
 			"客服称呼":       personaName,
 			"QQ机器人名称":    botName,
-			"人设性格":       settings.StylePrompt,
+			"人设性格":       unifiedPersona,
 			"命中直接点名短句":   calledByName,
 			"允许主动搭茬":     !chimeBlocked && !mentioned && !calledByName,
 			"搭茬活跃度":      settings.Companion.GroupChimeIn,
@@ -221,7 +252,23 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			"被直接提及":      mentioned,
 			"含图片附件":      len(imageParts) > 0,
 			"图片来自同一用户上一条未答的消息": priorImage,
-		})
+		}
+		if strings.TrimSpace(summary) != "" {
+			decisionPayload["更早对话摘要"] = summary
+		}
+		if strings.TrimSpace(bundle.GroupVibe) != "" {
+			decisionPayload["本群氛围"] = bundle.GroupVibe
+		}
+		if bundle.Subject.RelationshipStage != "" {
+			decisionPayload["发言人关系阶段"] = bundle.Subject.RelationshipStage
+		}
+		if bundle.Subject.MoodState.CurrentMood != "" {
+			decisionPayload["发言人近期情绪"] = bundle.Subject.MoodState.CurrentMood
+		}
+		if memBrief := decisionMemorySummary(bundle.Memories); len(memBrief) > 0 {
+			decisionPayload["发言人精简背景"] = memBrief
+		}
+		input, _ := json.Marshal(decisionPayload)
 		err = a.auxJSON(ctx, settings, profileID, "", j.MessageID, "reply_decision", replyDecisionPrompt, string(input), &perception, imageParts...)
 		if err == nil && perception.Reply == nil {
 			err = fmt.Errorf("回复判断缺少 reply 字段")
@@ -237,7 +284,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			*perception.Reply = false
 		}
 		perception.normalize(skipKB)
-		finish(formatPerceptionFinish(perception, personaName, len([]rune(settings.StylePrompt)), len(recent)), err)
+		finish(formatPerceptionFinish(perception, personaName, len([]rune(unifiedPersona)), len(recent)), err)
 		requireWebSearch = perception.NeedsWebSearch
 		if openai.IsHTTPStatus(err, 403) {
 			return a.excludeModeratedMessage(ctx, j, err)
@@ -245,7 +292,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		if err != nil {
 			return a.retryInbox(ctx, j, err)
 		}
-		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
+		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0) || !agent.IsBusinessReplyMode(perception.ReplyMode, false)
 		if !*perception.Reply {
 			_, err = a.db.Exec(ctx, `WITH recovered AS (`+clearModerationStreakSQL+`)
               UPDATE inbox_tasks SET status='skipped',last_error=NULL,updated_at=now() WHERE id=$2 AND status='processing'`, j.ConversationID, j.TaskID)
@@ -255,7 +302,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		if perception.TopicHint == "" && settings.Companion.RealTimeEmotion && settings.DecisionProfileID != "" {
 			if cl, _, e := a.auxJSONModel(ctx, settings, profileID, "reply_decision", len(imageParts) > 0); e == nil && cl.Provider == "typesafe" {
 				finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
-				rich := a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, nil, imageParts...)
+				rich := a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
 				rich.Reply = perception.Reply
 				rich.NeedsWebSearch = perception.NeedsWebSearch
 				rich.IsChimeIn = perception.IsChimeIn
@@ -263,7 +310,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 					rich.SocialOnly = true
 				}
 				perception = rich
-				skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
+				skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0) || !agent.IsBusinessReplyMode(perception.ReplyMode, false)
 				finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
 			}
 		}
@@ -282,60 +329,39 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 
 	ctx = context.WithValue(ctx, usageScopeKey{}, usageScope{run: runID, message: j.MessageID, conversation: j.ConversationID})
 	rt := &turnRuntime{recentStatus: recentStatus, chatProfileID: profileID, question: originalQuestion, settings: settings, botID: j.BotID, conversationID: j.ConversationID, conversationType: j.ConversationType,
-		senderID: senderID, senderName: senderName, messageID: j.MessageID, runID: runID, isChimeIn: perception.IsChimeIn}
+		senderID: senderID, senderName: senderName, messageID: j.MessageID, runID: runID, subjectID: bundle.SubjectID, isChimeIn: perception.IsChimeIn}
 	rt.knowledgeBases = a.conversationKnowledgeBases(ctx, j.ConversationID)
 	if settings.KnowledgeBaseIDs != nil {
 		rt.knowledgeBases = settings.KnowledgeBaseIDs
 	}
-	rt.snapshot, rt.snapshotStale, rt.snapshotOK = a.liveSnapshot(ctx, settings)
 
-	// Stage A: Working memory & conversation summary loading.
-	contextStarted := time.Now()
-	finishContext := a.startStage(ctx, j.MessageID, "上下文构建")
-	scope := threadScope(j.ConversationType, senderID, settings)
-	turns, oldestKept, dropped := a.loadHistory(ctx, j.ConversationID, j.MessageID, eventAt, scope, settings, contextHistoryLimit(j.ContextLimit))
-	var summary string
-	if settings.SummaryEnabled {
-		_ = a.db.QueryRow(ctx, "SELECT summary FROM conversation_summaries WHERE conversation_id=$1 AND scope_key=$2", j.ConversationID, scope).Scan(&summary)
-		if dropped > 0 && !oldestKept.IsZero() {
-			a.enqueueJob(ctx, "summarize", map[string]any{"conversationId": j.ConversationID, "scope": scope, "until": oldestKept, "botId": j.BotID, "profileId": profileID}, "summarize:"+j.ConversationID+":"+scope)
-		}
-	}
-	finishContext(formatContextStageDetail(len(turns), strings.TrimSpace(summary) != ""), nil)
-
-	// Stage B: Real-time emotion & social intent perception (when not already evaluated in group judge).
+	// Stage C (private or mention-only turns): Real-time emotion & social intent perception using already-assembled history.
 	if !ranGroupDecision && settings.Companion.Enabled && settings.Companion.RealTimeEmotion && (strings.TrimSpace(j.Content) != "" || len(imageParts) > 0) {
 		finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
 		perception = a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
-		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0)
+		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0) || !agent.IsBusinessReplyMode(perception.ReplyMode, false)
 		finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
 	}
-	if skipKB {
+	businessMode := agent.IsBusinessReplyMode(perception.ReplyMode, skipKB)
+	if !businessMode {
 		rt.knowledgeBases = nil
+	} else {
+		rt.snapshot, rt.snapshotStale, rt.snapshotOK = a.liveSnapshot(ctx, settings)
 	}
 
-	// Stage C: Cross-bot subject identity, cognitive memories & group episodic recall.
-	var bundle subjectContextBundle
-	if (settings.MemoryEnabled && senderID != "") || j.ConversationType == "group" {
-		finishMemory := a.startStage(ctx, j.MessageID, "记忆召回")
-		if settings.MemoryEnabled && senderID != "" {
-			memoryQuery := j.Content
-			if skipKB {
-				memoryQuery = ""
-			} // Recent and pinned memories suffice for social turns.
-			bundle = a.loadSubjectContext(ctx, settings, j.BotID, j.ConversationID, j.ConversationType, senderID, senderName, memoryQuery, perception.MemoryFocus, &rt.embeddings)
+	// Refine memories with semantic query ranking on business turns, then deduplicate against recent chat turns.
+	if settings.MemoryEnabled && senderID != "" && businessMode && strings.TrimSpace(j.Content) != "" {
+		refined := a.loadSubjectContextOpts(ctx, settings, j.BotID, j.ConversationID, j.ConversationType, senderID, senderName, j.Content, perception.MemoryFocus, &rt.embeddings, true, false)
+		if refined.SubjectID != "" {
+			bundle = refined
 			rt.subjectID = bundle.SubjectID
-		} else if j.ConversationType == "group" {
-			bundle.GroupMemories, bundle.GroupVibe = a.loadGroupMemories(ctx, j.ConversationID, 5)
 		}
-		finishMemory(formatMemoryStageDetail(bundle), nil)
 	}
-	memories := bundle.Memories
-	botMood := a.loadBotMood(ctx, botMoodScope(j.ConversationID, j.BotID))
-	contextLatency := time.Since(contextStarted).Milliseconds()
+	memories := dedupeMemoriesForPrompt(bundle.Memories, turns, perception.ReplyMode)
+	a.recordMemoryRecall(ctx, memories)
 
-	// Build dynamic persona & affective director instructions.
-	allowSemanticSplit := settings.Companion.DynamicTypingDelay && settings.SplitLongReplies && settings.MaxReplyParts >= 2 && len(segments) == 1
+	// Build dynamic per-turn modulation instructions (static persona is already unified in BuildCorePersona).
+	allowSemanticSplit := businessMode && !perception.IsChimeIn && settings.Companion.DynamicTypingDelay && settings.SplitLongReplies && settings.MaxReplyParts >= 2 && len(segments) == 1
 	directorNotes := agent.BuildDirectorInstructions(agent.DirectorInput{
 		Settings:         settings,
 		ConversationType: j.ConversationType,
@@ -461,7 +487,8 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	if userContent == "" && len(imageParts) > 0 {
 		userContent = "请分析用户发送的图片并回答。"
 	}
-	in := agentInput{rt: rt, client: client, profileID: profileID, businessPrompt: strings.TrimSpace(instructions+"\n"+j.SystemPrompt) + a.staffStylePrompt(ctx, j.ConversationID), directorNotes: directorNotes, senderIsStaff: isStaff,
+	in := agentInput{rt: rt, client: client, profileID: profileID, replyMode: perception.ReplyMode, isChimeIn: perception.IsChimeIn, socialOnly: skipKB,
+		businessPrompt: strings.TrimSpace(instructions + "\n" + j.SystemPrompt), directorNotes: directorNotes, senderIsStaff: isStaff,
 		summary: summary, memories: memories, groupMemories: bundle.GroupMemories, groupVibe: bundle.GroupVibe, knowledge: kbContext, history: turns, requireWebSearch: requireWebSearch, userContent: userContent, imageParts: imageParts, deadline: j.Deadline}
 	out := a.runAgent(ctx, in)
 	steps = append(steps, out.steps...)
@@ -509,7 +536,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			}
 		}
 	}
-	if len(segments) > 1 {
+	if len(segments) > 1 || !businessMode || perception.IsChimeIn {
 		settings.SplitLongReplies = false
 	}
 	replyParts := a.shapeReply(settings, j.ConversationType, caption)
@@ -883,6 +910,9 @@ type agentInput struct {
 	rt               *turnRuntime
 	client           *openai.Client
 	profileID        string
+	replyMode        string
+	isChimeIn        bool
+	socialOnly       bool
 	businessPrompt   string
 	directorNotes    string
 	senderIsStaff    bool
@@ -912,21 +942,22 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 		rt.question = in.userContent
 	}
 	s := rt.settings
+	businessActive := agent.IsBusinessReplyMode(in.replyMode, in.socialOnly)
 	var tools []domain.ToolSpec
 	custom := map[string]customTool{}
 	requireSearch := in.client.HasWebSearch() && (in.requireWebSearch || explicitlyRequestsWebSearch(rt.question))
-	if s.ToolsEnabled && !requireSearch {
+	if businessActive && s.ToolsEnabled && !requireSearch {
 		tools, custom = a.availableTools(ctx, rt)
 	}
 	var skills []agent.SkillPrompt
-	if s.ToolsEnabled {
+	if businessActive && s.ToolsEnabled {
 		skills = a.enabledSkills(ctx, s.SkillIDs)
 	}
 	live := ""
-	if rt.snapshotOK && s.LiveData.InjectSnapshot {
+	if businessActive && rt.snapshotOK && s.LiveData.InjectSnapshot {
 		live = rt.snapshot.PromptSummary(rt.snapshotStale)
 	}
-	if !rt.dryRun && s.ToolsEnabled && explicitStatusQuestion(rt.question) && (toolSelected(rt, "get_service_status") || toolSelected(rt, "get_group_status")) {
+	if businessActive && !rt.dryRun && s.ToolsEnabled && explicitStatusQuestion(rt.question) && (toolSelected(rt, "get_service_status") || toolSelected(rt, "get_group_status")) {
 		if s.LiveData.Enabled {
 			status, err := a.turnStatus(ctx, rt)
 			if err == nil && status.ServiceStatus["hour"] != nil && toolSelected(rt, "get_service_status") {
@@ -948,14 +979,18 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 			}
 		}
 	}
-	systems := agent.BuildSystemPrompt(agent.PromptInput{Settings: s, ConversationType: rt.conversationType, BusinessPrompt: in.businessPrompt,
+	systems := agent.BuildSystemPrompt(agent.PromptInput{Settings: s, ConversationType: rt.conversationType, ReplyMode: in.replyMode, IsChimeIn: in.isChimeIn, SocialOnly: in.socialOnly, BusinessPrompt: in.businessPrompt,
 		DirectorNotes: in.directorNotes, SenderName: rt.senderName, SenderIsStaff: in.senderIsStaff, Now: time.Now().In(chinaLocation), Summary: in.summary, Memories: in.memories,
 		GroupMemories: in.groupMemories, GroupVibe: in.groupVibe, Knowledge: in.knowledge, LiveSnapshot: live, Skills: skills, ToolsAvailable: len(tools) > 0, WebSearchAvailable: in.client.HasWebSearch()})
+	var extraRules []string
 	if rt.recentStatus {
-		systems = append(systems, "本群已有近期网站状态答复。若被追问状态，简短提示查看群里的状态消息。不要重复指标、发状态图、调用状态技能或用联网搜索重新查状态。其他问题照常回答。")
+		extraRules = append(extraRules, "本群已有近期网站状态答复。若被追问状态，简短提示查看群里的状态消息。不要重复指标、发状态图、调用状态技能或用联网搜索重新查状态。其他问题照常回答。")
 	}
 	if requireSearch {
-		systems = append(systems, "当前消息需要公开实时信息。本轮请使用已开启的联网搜索，依据实际检索结果回答当前问题。")
+		extraRules = append(extraRules, "当前消息需要公开实时信息。本轮请使用已开启的联网搜索，依据实际检索结果回答当前问题。")
+	}
+	if len(extraRules) > 0 && len(systems) > 0 {
+		systems[len(systems)-1] = strings.TrimSpace(systems[len(systems)-1] + "\n\n" + strings.Join(extraRules, "\n"))
 	}
 	messages := make([]domain.ChatMessage, 0, len(systems)+len(in.history)+1)
 	for _, sp := range systems {

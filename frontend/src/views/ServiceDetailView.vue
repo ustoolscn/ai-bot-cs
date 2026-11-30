@@ -29,9 +29,36 @@
         </section>
 
         <section id="persona" class="settings-section">
-          <header><h2>人设与风格</h2><p>说话风格会写进每次回复的提示词；示例对话帮模型学会语气。</p></header>
+          <header><h2>客服人格</h2><p>这个客服的唯一统一性格：说话风格、人格特征、口癖和示例对话会合成为同一份核心人格，不会互相打架；从官方客服学到的语气也会自动融合吸收到这里。</p></header>
           <div class="settings-card">
+            <h3>核心说话风格</h3>
             <el-input v-model="form.settings.stylePrompt" type="textarea" :autosize="{ minRows: 8, maxRows: 18 }" aria-label="说话风格" />
+          </div>
+          <div v-if="companion" class="settings-card">
+            <h3>性格底色与表达特征</h3>
+            <el-form label-position="top">
+              <el-form-item label="角色背景故事 / 日常身份">
+                <el-input v-model="companion.backstory" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" maxlength="1500" show-word-limit placeholder="例如：常年泡在群里写 Go 和折腾各种 AI 模型的老群友，懂技术也爱凑热闹" />
+              </el-form-item>
+              <div class="two-col-inline">
+                <el-form-item label="性格关键词（回车添加）">
+                  <el-select v-model="companion.personalityTraits" multiple filterable allow-create default-first-option placeholder="例如：真诚、幽默、懂行" style="width: 100%" />
+                </el-form-item>
+                <el-form-item label="常用口癖 / 语气词（回车添加）">
+                  <el-select v-model="companion.catchphrases" multiple filterable allow-create default-first-option placeholder="例如：哈哈、绝了、稳" style="width: 100%" />
+                </el-form-item>
+              </div>
+            </el-form>
+            <div class="setting-row"><div><strong>幽默度</strong><span>越高越爱接梗开玩笑；负面情绪或故障排障时自动压制</span></div><el-slider v-model="companion.humorLevel" :min="0" :max="100" style="width: 220px" /></div>
+            <div class="setting-row"><div><strong>温暖度</strong><span>越高越有人情味和生活感</span></div><el-slider v-model="companion.warmthLevel" :min="0" :max="100" style="width: 220px" /></div>
+            <div class="setting-row"><div><strong>表情策略</strong></div>
+              <el-select v-model="companion.emojiPolicy" style="width: 180px">
+                <el-option value="off" label="禁止表情" />
+                <el-option value="minimal" label="极简克制" />
+                <el-option value="natural" label="自然适量" />
+                <el-option value="expressive" label="活泼丰富" />
+              </el-select>
+            </div>
           </div>
           <div class="settings-card">
             <h3>示例对话</h3>
@@ -42,34 +69,14 @@
             </div>
             <el-button :icon="Plus" @click="form.settings.examples.push({ question: '', answer: '' })">添加示例</el-button>
           </div>
-          <div v-if="companion" class="settings-card">
-            <h3>强人设与社群陪伴引擎</h3>
-            <div class="setting-row"><div><strong>启用拟人陪伴与动态导演层</strong><span>实时感知情绪、匹配用户人格画像、随关系阶段调整语气</span></div><el-switch v-model="companion.enabled" /></div>
+        </section>
+
+        <section v-if="companion" id="interaction" class="settings-section">
+          <header><h2>互动与陪伴机制</h2><p>只控制同一份人格在不同场景下的对话节奏、情绪感知与防打扰策略，不再另起第二套性格。</p></header>
+          <div class="settings-card">
+            <div class="setting-row"><div><strong>启用动态场景调制与陪伴机制</strong><span>根据对方情绪、关系熟度与消息意图，自动在业务解答、情绪接话、闲聊与简短应和之间切换节奏</span></div><el-switch v-model="companion.enabled" /></div>
             <template v-if="companion.enabled">
-              <el-form label-position="top" style="margin-top: 12px">
-                <el-form-item label="角色背景故事 / 日常身份">
-                  <el-input v-model="companion.backstory" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" maxlength="1500" show-word-limit placeholder="例如：常年泡在群里写 Go 和折腾各种 AI 模型的老群友，懂技术也爱凑热闹" />
-                </el-form-item>
-                <div class="two-col-inline">
-                  <el-form-item label="性格关键词（回车添加）">
-                    <el-select v-model="companion.personalityTraits" multiple filterable allow-create default-first-option placeholder="例如：真诚、幽默、懂行" style="width: 100%" />
-                  </el-form-item>
-                  <el-form-item label="常用口癖 / 语气词（回车添加）">
-                    <el-select v-model="companion.catchphrases" multiple filterable allow-create default-first-option placeholder="例如：哈哈、绝了、稳" style="width: 100%" />
-                  </el-form-item>
-                </div>
-              </el-form>
-              <div class="setting-row"><div><strong>幽默度</strong><span>越高越爱接梗开玩笑；负面情绪或故障排障时自动压制</span></div><el-slider v-model="companion.humorLevel" :min="0" :max="100" style="width: 220px" /></div>
-              <div class="setting-row"><div><strong>温暖度</strong><span>越高越有人情味和生活感</span></div><el-slider v-model="companion.warmthLevel" :min="0" :max="100" style="width: 220px" /></div>
-              <div class="setting-row"><div><strong>表情策略</strong></div>
-                <el-select v-model="companion.emojiPolicy" style="width: 180px">
-                  <el-option value="off" label="禁止表情" />
-                  <el-option value="minimal" label="极简克制" />
-                  <el-option value="natural" label="自然适量" />
-                  <el-option value="expressive" label="活泼丰富" />
-                </el-select>
-              </div>
-              <div class="setting-row"><div><strong>实时情绪预判（小模型）</strong><span>回复前识别愤怒、反话、委屈或闲聊意图，动态切换共情优先</span></div><el-switch v-model="companion.realTimeEmotion" /></div>
+              <div class="setting-row"><div><strong>实时情绪与模式感知（小模型）</strong><span>回复前识别吐槽、反话、简短附和或正式求助，避免对吐槽说教或反复复读</span></div><el-switch v-model="companion.realTimeEmotion" /></div>
               <div class="setting-row"><div><strong>群聊无 @ 主动搭茬</strong><span>群友吐槽、聊到人设话题或冷场时自然搭一两句</span></div>
                 <el-select v-model="companion.groupChimeIn" style="width: 180px">
                   <el-option value="off" label="关闭（仅点名/求助）" />
@@ -87,9 +94,9 @@
                 </span>
               </div>
               <div class="setting-row"><div><strong>时段作息氛围</strong><span>清晨/深夜带有轻微符合时间的聊天氛围</span></div><el-switch v-model="companion.circadianAware" /></div>
-              <div class="setting-row"><div><strong>动态打字延迟与语义拆条</strong><span>允许把反应和正文拆成自然短句，按字数模拟打字停顿</span></div><el-switch v-model="companion.dynamicTypingDelay" /></div>
+              <div class="setting-row"><div><strong>动态打字延迟与语义拆条</strong><span>业务长回复可拆成自然短句并模拟打字停顿；短回与吐槽不拆条</span></div><el-switch v-model="companion.dynamicTypingDelay" /></div>
               <div class="setting-row"><div><strong>私聊发送“正在输入”状态</strong><span>需 QQ 机器人已开通输入状态权限</span></div><el-switch v-model="companion.typingIndicator" /></div>
-              <div class="setting-row"><div><strong>慢通道反思整理周期</strong><span>每积累多少轮对话触发一次深度整合与人格画像更新</span></div><span><el-input-number v-model="companion.reflectionIntervalTurns" :min="3" :max="30" /><span class="unit-label">轮</span></span></div>
+              <div class="setting-row"><div><strong>慢通道反思整理周期</strong><span>每积累多少轮对话触发一次深度整合与人物档案更新</span></div><span><el-input-number v-model="companion.reflectionIntervalTurns" :min="3" :max="30" /><span class="unit-label">轮</span></span></div>
               <div class="setting-row"><div><strong>克制主动关怀</strong><span>对重要待跟进事件，在经过防打扰自检后主动发去关心</span></div><el-switch v-model="companion.proactiveEnabled" /></div>
               <div v-if="companion.proactiveEnabled" class="setting-row"><div><strong>每人每日主动触达上限</strong></div><span><el-input-number v-model="companion.proactiveDailyBudget" :min="1" :max="10" /><span class="unit-label">条/天</span></span></div>
             </template>
@@ -221,7 +228,8 @@ const props = defineProps<{ botId: string; serviceId: string }>()
 const router = useRouter()
 const sections = [
   { id: 'basic', label: '基本信息' },
-  { id: 'persona', label: '人设与风格' },
+  { id: 'persona', label: '客服人格' },
+  { id: 'interaction', label: '互动与陪伴' },
   { id: 'timing', label: '连续消息合并' },
   { id: 'live', label: '网站实时数据' },
   { id: 'knowledge', label: '知识库' },

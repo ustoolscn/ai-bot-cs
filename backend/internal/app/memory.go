@@ -46,6 +46,18 @@ func (a *App) loadMemories(ctx context.Context, s agent.Settings, botID, convers
 // using relevance + Ebbinghaus forgetting decay + importance, updates recall stats
 // strictly for selected memories, and loads group episodic context for group chats.
 func (a *App) loadSubjectContext(ctx context.Context, s agent.Settings, botID, conversationID, convType, userID, userName, query, memoryFocus string, embeddings *queryEmbeddings) subjectContextBundle {
+	return a.loadSubjectContextOpts(ctx, s, botID, conversationID, convType, userID, userName, query, memoryFocus, embeddings, true, true)
+}
+
+// loadSubjectContextFast loads subject identity, profile, relationship state,
+// recent top memories and group episodic context purely from PostgreSQL without
+// calling external embedding APIs or mutating recall counters. Intended to run
+// BEFORE reply decision so routing sees the exact same unified context.
+func (a *App) loadSubjectContextFast(ctx context.Context, s agent.Settings, botID, conversationID, convType, userID, userName string) subjectContextBundle {
+	return a.loadSubjectContextOpts(ctx, s, botID, conversationID, convType, userID, userName, "", "all", nil, false, false)
+}
+
+func (a *App) loadSubjectContextOpts(ctx context.Context, s agent.Settings, botID, conversationID, convType, userID, userName, query, memoryFocus string, embeddings *queryEmbeddings, useEmbedding, recordRecall bool) subjectContextBundle {
 	var bundle subjectContextBundle
 	if convType == "" && conversationID != "" {
 		_ = a.db.QueryRow(ctx, "SELECT type FROM conversations WHERE id=$1", conversationID).Scan(&convType)
@@ -76,17 +88,19 @@ func (a *App) loadSubjectContext(ctx context.Context, s agent.Settings, botID, c
 	var qDims int
 	var embedPID string
 	hasQuery := false
-	if cl, pid, ok := a.embeddingModel(ctx, s); ok && strings.TrimSpace(query) != "" {
-		var searchable bool
-		err := a.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM user_memories WHERE subject_id=$1 AND status='active'
-			AND (expires_at IS NULL OR expires_at>now()) AND (valid_until IS NULL OR valid_until>now())
-			AND embedding IS NOT NULL AND embedding_profile_id=$2)`, subjectID, pid).Scan(&searchable)
-		if searchable || err != nil {
-			if v, e := embeddings.get(a, ctx, cl, pid, query); e == nil && len(v) > 0 {
-				qVec = vectorLiteral(v)
-				qDims = len(v)
-				embedPID = pid
-				hasQuery = true
+	if useEmbedding && embeddings != nil && strings.TrimSpace(query) != "" {
+		if cl, pid, ok := a.embeddingModel(ctx, s); ok {
+			var searchable bool
+			err := a.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM user_memories WHERE subject_id=$1 AND status='active'
+				AND (expires_at IS NULL OR expires_at>now()) AND (valid_until IS NULL OR valid_until>now())
+				AND embedding IS NOT NULL AND embedding_profile_id=$2)`, subjectID, pid).Scan(&searchable)
+			if searchable || err != nil {
+				if v, e := embeddings.get(a, ctx, cl, pid, query); e == nil && len(v) > 0 {
+					qVec = vectorLiteral(v)
+					qDims = len(v)
+					embedPID = pid
+					hasQuery = true
+				}
 			}
 		}
 	}
@@ -150,7 +164,7 @@ func (a *App) loadSubjectContext(ctx context.Context, s agent.Settings, botID, c
 				Score:       math.Round(r.Score*1000) / 1000,
 			})
 		}
-		if len(recalledIDs) > 0 {
+		if recordRecall && len(recalledIDs) > 0 {
 			_, _ = a.db.Exec(ctx, "UPDATE user_memories SET last_used_at=now(),access_count=access_count+1 WHERE id=ANY($1::uuid[])", recalledIDs)
 		}
 	}
@@ -161,9 +175,174 @@ func (a *App) loadSubjectContext(ctx context.Context, s agent.Settings, botID, c
 		profile = strings.TrimSpace(profile)
 	}
 	if profile != "" {
-		bundle.Memories = append([]agent.Memory{{Kind: "profile", Content: "用户档案：" + profile}}, bundle.Memories...)
+		bundle.Memories = append([]agent.Memory{{Kind: "profile", Content: "人物长期印象：" + agent.TruncateRunes(profile, 360)}}, bundle.Memories...)
 	}
 	return bundle
+}
+
+// recordMemoryRecall bumps recall statistics only for memories that actually
+// made it into a generated reply.
+func (a *App) recordMemoryRecall(ctx context.Context, memories []agent.Memory) {
+	ids := make([]string, 0, len(memories))
+	for _, m := range memories {
+		if m.ID != "" && m.Kind != "profile" {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) > 0 {
+		_, _ = a.db.Exec(ctx, "UPDATE user_memories SET last_used_at=now(),access_count=access_count+1 WHERE id=ANY($1::uuid[])", ids)
+	}
+}
+
+// dedupeMemoriesForPrompt produces a clean, non-redundant memory view for prompt
+// injection:
+//  1. Drops atomic memories whose core content was already mentioned in the last
+//     few turns of working history (stopping the bot from echoing fresh chat as
+//     if it were a newly recalled fact).
+//  2. Avoids double-injecting atomic facts that are already covered by the
+//     narrative profile, and caps atomic items when a profile is present or when
+//     the turn is a brief acknowledgement / emotional vent.
+func dedupeMemoriesForPrompt(memories []agent.Memory, recent []agent.Turn, replyMode string) []agent.Memory {
+	if len(memories) == 0 {
+		return nil
+	}
+	mode := agent.NormalizeReplyMode(replyMode)
+
+	// Build bigram set from the most recent 6 turns in the working window.
+	recentStart := max(0, len(recent)-6)
+	var recentBuf strings.Builder
+	for _, t := range recent[recentStart:] {
+		recentBuf.WriteString(t.Content)
+		recentBuf.WriteByte(' ')
+	}
+	recentBigrams := textBigrams(recentBuf.String())
+
+	var profileMem *agent.Memory
+	var profileBigrams map[string]struct{}
+	for i := range memories {
+		if memories[i].Kind == "profile" {
+			cp := memories[i]
+			profileMem = &cp
+			profileBigrams = textBigrams(stripMemoryPrefix(cp.Content))
+			break
+		}
+	}
+
+	maxAtomic := len(memories)
+	switch mode {
+	case "brief_ack":
+		maxAtomic = 1
+	case "empathy", "banter":
+		if profileMem != nil {
+			maxAtomic = 2
+		} else {
+			maxAtomic = 3
+		}
+	default:
+		if profileMem != nil {
+			maxAtomic = 4
+		}
+	}
+
+	out := make([]agent.Memory, 0, maxAtomic+1)
+	if profileMem != nil && mode != "brief_ack" {
+		out = append(out, *profileMem)
+	}
+
+	seenBigrams := make([]map[string]struct{}, 0, maxAtomic)
+	added := 0
+	for _, m := range memories {
+		if m.Kind == "profile" {
+			continue
+		}
+		if added >= maxAtomic {
+			break
+		}
+		body := stripMemoryPrefix(m.Content)
+		bg := textBigrams(body)
+		if len(bg) > 0 {
+			if bigramOverlap(bg, recentBigrams) >= 0.45 {
+				continue
+			}
+			if len(profileBigrams) > 0 && bigramOverlap(bg, profileBigrams) >= 0.55 {
+				continue
+			}
+			dup := false
+			for _, prev := range seenBigrams {
+				if bigramOverlap(bg, prev) >= 0.55 {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seenBigrams = append(seenBigrams, bg)
+		}
+		out = append(out, m)
+		added++
+	}
+	return out
+}
+
+// decisionMemorySummary returns a compact 1–3 item summary for the pre-reply
+// routing judge so it knows who is speaking without inflating decision latency.
+func decisionMemorySummary(memories []agent.Memory) []string {
+	if len(memories) == 0 {
+		return nil
+	}
+	out := make([]string, 0, 3)
+	for _, m := range memories {
+		c := agent.TruncateRunes(strings.TrimSpace(m.Content), 100)
+		if c == "" {
+			continue
+		}
+		out = append(out, c)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	return out
+}
+
+func stripMemoryPrefix(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "人物长期印象：")
+	s = strings.TrimPrefix(s, "用户档案：")
+	if idx := strings.Index(s, " · "); idx > 0 && idx <= 12 {
+		s = strings.TrimSpace(s[idx+len(" · "):])
+	}
+	return s
+}
+
+func textBigrams(s string) map[string]struct{} {
+	runes := make([]rune, 0, len(s))
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x4e00 && r <= 0x9fff {
+			runes = append(runes, r)
+		}
+	}
+	if len(runes) < 2 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(runes)-1)
+	for i := 0; i < len(runes)-1; i++ {
+		out[string(runes[i:i+2])] = struct{}{}
+	}
+	return out
+}
+
+func bigramOverlap(a, b map[string]struct{}) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	hit := 0
+	for k := range a {
+		if _, ok := b[k]; ok {
+			hit++
+		}
+	}
+	return float64(hit) / float64(len(a))
 }
 
 // rankCognitiveMemories combines semantic relevance, Ebbinghaus retention decay,

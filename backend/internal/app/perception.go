@@ -117,7 +117,7 @@ func isChimeInBlocked(s agent.Settings, lastChimeAt *time.Time, lastSenderIsBot 
 	return false, ""
 }
 
-const privatePerceptionPrompt = `你是对话情绪与社交意图前置感知器。只分析“当前消息”并结合近期对话判断用户此刻情绪与对话需求。
+const privatePerceptionPrompt = `你是对话情绪与社交意图前置感知器。只分析“当前消息”并结合近期对话判断用户此刻情绪与回应模式。
 输出 JSON（不要输出其它内容）：
 {
   "replyMode": "help|empathy|banter|brief_ack",
@@ -131,7 +131,12 @@ const privatePerceptionPrompt = `你是对话情绪与社交意图前置感知�
   "topicHint": "15字以内话题摘要",
   "suggestHandoff": true/false
 }
-说明：纯寒暄/闲聊/吐槽时 socialOnly 为 true；涉及业务、报价、故障或追问时为 false。发现用户说反话/阴阳怪气时 sarcasm 为 true。`
+replyMode 判定标准：
+- help：明确提出新业务问题、报价查询、故障排障或追问细节（socialOnly:false）。
+- empathy：倾诉、发牢骚、抱怨肉疼，没有提出新业务问题（socialOnly:true）。
+- banter：日常闲聊、接梗、开玩笑（socialOnly:true）。
+- brief_ack：简短附和、感慨、收尾（如“好的”“收到”“得把算力钱搞回来”），即使含业务词但未提问也填 brief_ack 且 socialOnly:true。
+发现用户说反话/阴阳怪气时 sarcasm 为 true。`
 
 // perceivePrivateTurn performs a fast, non-blocking pre-reply emotion and intent prediction for DMs.
 func (a *App) perceivePrivateTurn(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, images ...domain.ChatContentPart) TurnPerception {
