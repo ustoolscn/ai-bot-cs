@@ -1,7 +1,6 @@
 import type { MessageTimeline, PipelineOutcome, TimingStage } from '@/types'
-import type { CommandNodeKey } from '@/components/three/CommandCenter3D.vue'
 
-export type LiveStepStatus = 'done' | 'active' | 'pending' | 'skipped' | 'failed'
+type LiveStepStatus = 'done' | 'active' | 'pending' | 'skipped' | 'failed'
 
 export interface LivePipelineStep {
   key: 'intake' | 'decision' | 'context' | 'emotion' | 'memory' | 'knowledge' | 'model' | 'delivery'
@@ -10,13 +9,11 @@ export interface LivePipelineStep {
   status: LiveStepStatus
   ms?: number | null
   detail?: string
-  nodeKey: Exclude<CommandNodeKey, 'cost'>
 }
 
 interface SlotDef {
   key: LivePipelineStep['key']
   label: string
-  nodeKey: LivePipelineStep['nodeKey']
   optional?: boolean
   skipHint: string
   match: (label: string) => boolean
@@ -26,21 +23,18 @@ const SLOTS: SlotDef[] = [
   {
     key: 'intake',
     label: '接单检查',
-    nodeKey: 'intake',
     skipHint: '消息已直接接入',
     match: l => l === '接收' || l.startsWith('等待处理') || l.startsWith('接单') || l.includes('群规则') || l.includes('图片'),
   },
   {
     key: 'context',
     label: '上下文',
-    nodeKey: 'pipeline',
     skipHint: '历史上下文未启用或已跳过',
     match: l => l.includes('上下文'),
   },
   {
     key: 'memory',
     label: '记忆召回',
-    nodeKey: 'memory',
     optional: true,
     skipHint: '未启用长期记忆或无主体',
     match: l => l.includes('记忆'),
@@ -48,7 +42,6 @@ const SLOTS: SlotDef[] = [
   {
     key: 'decision',
     label: '回复判断',
-    nodeKey: 'intake',
     optional: true,
     skipHint: '私聊或仅@触发，无需群聊判重',
     match: l => l.includes('判断'),
@@ -56,7 +49,6 @@ const SLOTS: SlotDef[] = [
   {
     key: 'emotion',
     label: '情绪感知',
-    nodeKey: 'memory',
     optional: true,
     skipHint: '已在回复判断中完成或未启用',
     match: l => l.includes('情绪') || l.includes('意图'),
@@ -64,7 +56,6 @@ const SLOTS: SlotDef[] = [
   {
     key: 'knowledge',
     label: '知识检索',
-    nodeKey: 'knowledge',
     optional: true,
     skipHint: '无绑定知识库或非业务轮跳过检索',
     match: l => l.includes('改写') || l.includes('检索'),
@@ -72,27 +63,16 @@ const SLOTS: SlotDef[] = [
   {
     key: 'model',
     label: '模型生成',
-    nodeKey: 'pipeline',
     skipHint: '已在前置阶段分流结束',
     match: l => l.includes('模型') || l.startsWith('工具') || l.includes('状态图') || l.includes('截图'),
   },
   {
     key: 'delivery',
     label: '分段投递',
-    nodeKey: 'delivery',
     skipHint: '无需向平台发送消息',
     match: l => l.includes('整理') || l.includes('分段') || l.startsWith('等待投递') || l.includes('投递') || l.includes('结束'),
   },
 ]
-
-export function stageToCommandNode(label?: string): CommandNodeKey | null {
-  if (!label) return null
-  if (label.includes('情绪') || label.includes('意图') || label.includes('记忆')) return 'memory'
-  if (label.includes('改写') || label.includes('检索') || label.includes('知识')) return 'knowledge'
-  if (label.includes('整理') || label.includes('分段') || label.includes('投递') || label.includes('结束')) return 'delivery'
-  if (label === '接收' || label.startsWith('等待处理') || label.startsWith('接单') || label.includes('群规则') || label.includes('图片') || label.includes('判断')) return 'intake'
-  return 'pipeline'
-}
 
 function slotIndexOfStage(label: string): number {
   const idx = SLOTS.findIndex(slot => slot.match(label))
@@ -231,7 +211,6 @@ export function buildLivePipelineSteps(opts: {
       status,
       ms,
       detail: buildDetailTooltip(slot, list, status),
-      nodeKey: slot.nodeKey,
     }
   })
 }

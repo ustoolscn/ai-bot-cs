@@ -59,6 +59,7 @@ func TestMessageLearningAttribution(t *testing.T) {
 	}
 	reply := scalar("INSERT INTO messages(channel,bot_id,conversation_id,direction,reply_to_message_id) VALUES('qq',$1,$2,'outbound','first') RETURNING id::text", bot, cid)
 	exec("INSERT INTO message_feedback(message_id,rating) VALUES($1,'bad')", reply)
+	exec("DELETE FROM schema_migrations WHERE name='038_message_attribution.sql'")
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}

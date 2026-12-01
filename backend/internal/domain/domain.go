@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 )
@@ -102,31 +101,4 @@ type ChatOptions struct {
 	MaxOutputTokens  int
 	DisableWebSearch bool
 	RequireWebSearch bool
-}
-
-type ChannelAdapter interface {
-	ParseInbound(context.Context, string, []byte, map[string]string) (*InboundMessage, []byte, error)
-	Send(context.Context, OutboundMessage) (string, error)
-}
-type ChatModel interface {
-	Chat(context.Context, []ChatMessage) (ChatResult, error)
-}
-type EmbeddingModel interface {
-	Embed(context.Context, []string) ([][]float32, error)
-}
-type KnowledgeRetriever interface {
-	Retrieve(context.Context, []string, []float32, int) ([]KnowledgeHit, error)
-}
-type KnowledgeHit struct {
-	ChunkID, DocumentID, Content string
-	Score                        float64
-}
-type FileStorage interface {
-	Save(context.Context, string, []byte) (string, error)
-	Read(context.Context, string) ([]byte, error)
-	Delete(context.Context, string) error
-}
-type Tool interface {
-	Name() string
-	Call(context.Context, map[string]any) (any, error)
 }

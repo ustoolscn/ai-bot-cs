@@ -163,6 +163,8 @@ func TestScheduleDistributionAndReviewDeletion(t *testing.T) {
 	// Replaying migrations also upgrades an old single-group task with its existing delivery job.
 	oldJob := uuid.NewString()
 	legacy := insert("INSERT INTO scheduled_posts(conversation_id,send_time,instruction,source,last_run_date,last_job_id) VALUES($1,'08:00','旧任务','group',current_date,$2)", one, oldJob)
+	_, err = pool.Exec(ctx, "DELETE FROM schema_migrations WHERE name='019_global_schedules.sql'")
+	check(err)
 	check(db.Migrate(ctx, pool))
 	check(db.Migrate(ctx, pool))
 	count(1, "SELECT count(*) FROM schedule_targets WHERE schedule_id=$1 AND conversation_id=$2", legacy, one)

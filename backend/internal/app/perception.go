@@ -156,12 +156,6 @@ replyMode 判定标准：
 - brief_ack：简短附和、感慨、收尾（如“好的”“收到”“得把算力钱搞回来”），即使含业务词但未提问也未要求执行操作时填 brief_ack 且 socialOnly:true。
 发现用户说反话/阴阳怪气时 sarcasm 为 true。`
 
-// perceivePrivateTurn performs a fast, non-blocking pre-reply emotion and intent prediction for DMs.
-func (a *App) perceivePrivateTurn(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, images ...domain.ChatContentPart) TurnPerception {
-	p, _ := a.perceiveTurnEmotion(ctx, s, profileID, messageID, content, recent, nil, images...)
-	return p
-}
-
 // perceiveTurnEmotion runs pre-reply emotion and intent perception with optional merged segment metadata.
 // The boolean return distinguishes a valid model prediction from a timeout/error fallback.
 func (a *App) perceiveTurnEmotion(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, mergedSegments []string, images ...domain.ChatContentPart) (TurnPerception, bool) {

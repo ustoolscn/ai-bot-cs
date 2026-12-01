@@ -169,12 +169,7 @@ func (a *App) loadSubjectContextOpts(ctx context.Context, s agent.Settings, botI
 		}
 	}
 
-	profile := strings.TrimSpace(bundle.Subject.ProfileContent)
-	if profile == "" && conversationID != "" {
-		_ = a.db.QueryRow(ctx, "SELECT content FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2", conversationID, userID).Scan(&profile)
-		profile = strings.TrimSpace(profile)
-	}
-	if profile != "" {
+	if profile := strings.TrimSpace(bundle.Subject.ProfileContent); profile != "" {
 		bundle.Memories = append([]agent.Memory{{Kind: "profile", Content: "人物长期印象：" + agent.TruncateRunes(profile, 360)}}, bundle.Memories...)
 	}
 	return bundle
@@ -545,21 +540,6 @@ func (a *App) saveMemory(ctx context.Context, s agent.Settings, botID, conversat
 
 // --- admin API ---
 
-func (a *App) memoryDirectory(c *gin.Context) {
-	queryList(c, a, `SELECT m.bot_id::text AS "botId", b.name AS "botName",
-        coalesce(m.conversation_id::text,'unassigned') AS "conversationId",
-        coalesce(nullif(c.name,''),c.platform_id,'来源未确定') AS "conversationName",
-        coalesce(c.type,'unassigned') AS "conversationType", m.platform_user_id AS "userId",
-        coalesce((array_agg(m.display_name ORDER BY m.updated_at DESC)
-          FILTER (WHERE m.display_name<>''))[1],'') AS "displayName",
-        (array_agg(m.subject_id::text) FILTER (WHERE m.subject_id IS NOT NULL))[1] AS "subjectId",
-        sum(m.n) AS count
-        FROM (SELECT bot_id,conversation_id,subject_id,platform_user_id,display_name,updated_at,status,1 AS n FROM user_memories
- UNION ALL SELECT c.bot_id,p.conversation_id,NULL::uuid,p.platform_user_id,p.display_name,p.updated_at,'active',0 FROM user_profiles p JOIN conversations c ON c.id=p.conversation_id WHERE p.content<>'') m JOIN bots b ON b.id=m.bot_id LEFT JOIN conversations c ON c.id=m.conversation_id
-        WHERE m.status='active' GROUP BY m.bot_id,b.name,m.conversation_id,c.id,m.platform_user_id
-        ORDER BY b.name,"conversationName","displayName",m.platform_user_id`)
-}
-
 func (a *App) listMemories(c *gin.Context) {
 	args := []any{}
 	where := []string{"m.status='active'"}
@@ -597,48 +577,6 @@ func (a *App) listMemories(c *gin.Context) {
 		m.pinned,m.source,m.source_message_id::text AS "sourceMessageId",m.expires_at AS "expiresAt",m.last_used_at AS "lastUsedAt",
 		coalesce(m.event_at,m.created_at) AS "eventAt",m.created_at AS "createdAt",m.updated_at AS "updatedAt"
 		FROM user_memories m JOIN bots b ON b.id=m.bot_id WHERE `+strings.Join(where, " AND ")+` ORDER BY m.pinned DESC, m.updated_at DESC LIMIT 300`, args...)
-}
-
-func (a *App) createMemory(c *gin.Context) {
-	var in struct {
-		EventAt                                                   *time.Time `json:"eventAt"`
-		BotID, ConversationID, UserID, DisplayName, Kind, Content string
-		SubjectID                                                 string `json:"subjectId"`
-		Importance                                                int    `json:"importance"`
-		EmotionTag                                                string `json:"emotionTag"`
-		Pinned                                                    bool
-	}
-	if c.ShouldBindJSON(&in) != nil || strings.TrimSpace(in.Content) == "" {
-		fail(c, 400, "invalid_request", "内容必填")
-		return
-	}
-	if privateMemory(in.Content) || len([]rune(in.Content)) > 300 {
-		fail(c, 400, "invalid_memory", "内容过长或含敏感信息")
-		return
-	}
-	if in.SubjectID != "" && (in.BotID == "" || in.ConversationID == "" || in.UserID == "") {
-		_ = a.db.QueryRow(c, `SELECT COALESCE(l.bot_id::text,cv.bot_id::text,''),COALESCE(l.last_conversation_id::text,''),l.identity_value,COALESCE(NULLIF(l.display_name,''),s.display_name,'')
-			FROM memory_subjects s JOIN user_identity_links l ON l.subject_id=s.id LEFT JOIN conversations cv ON cv.id=l.last_conversation_id
-			WHERE s.id=$1 AND l.identity_type<>'qq_union_id' ORDER BY l.updated_at DESC LIMIT 1`, in.SubjectID).Scan(&in.BotID, &in.ConversationID, &in.UserID, &in.DisplayName)
-	}
-	if in.BotID == "" || in.ConversationID == "" || in.UserID == "" {
-		fail(c, 400, "invalid_request", "机器人、会话、用户和内容必填")
-		return
-	}
-	var valid bool
-	if err := a.db.QueryRow(c, "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1 AND bot_id=$2)", in.ConversationID, in.BotID).Scan(&valid); err != nil || !valid {
-		fail(c, 400, "invalid_conversation", "会话与机器人不匹配")
-		return
-	}
-	s := a.agentSettings(c)
-	if err := a.saveMemory(c, s, in.BotID, in.ConversationID, in.UserID, in.DisplayName, in.Kind, in.Content, 1, "admin", "", in.EventAt, saveMemoryOptions{Importance: in.Importance, EmotionTag: in.EmotionTag}); err != nil {
-		fail(c, 500, "database_error", "保存失败")
-		return
-	}
-	if in.Pinned {
-		_, _ = a.db.Exec(c, "UPDATE user_memories SET pinned=true WHERE bot_id=$1 AND platform_user_id=$2 AND content=$3 AND conversation_id=$4", in.BotID, in.UserID, strings.TrimSpace(in.Content), in.ConversationID)
-	}
-	created(c, gin.H{"saved": true})
 }
 
 func (a *App) updateMemory(c *gin.Context) {

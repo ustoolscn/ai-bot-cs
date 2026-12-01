@@ -80,7 +80,6 @@ type Settings struct {
 	ReplyMaxWaitSeconds int               `json:"replyMaxWaitSeconds"`
 	// Context & memory
 	HistoryTokenBudget int    `json:"historyTokenBudget"`
-	GroupThreadMode    bool   `json:"groupThreadMode"`
 	RewriteQuery       bool   `json:"rewriteQuery"`
 	SummaryEnabled     bool   `json:"summaryEnabled"`
 	MemoryEnabled      bool   `json:"memoryEnabled"`
@@ -141,7 +140,6 @@ func DefaultSettings() Settings {
 		MaxReplyParts:            3,
 		SanitizeMarkdown:         true,
 		HistoryTokenBudget:       2500,
-		GroupThreadMode:          true,
 		RewriteQuery:             true,
 		SummaryEnabled:           true,
 		MemoryEnabled:            true,

@@ -24,16 +24,8 @@ func cleanAliases(in []string) []string {
 	return out
 }
 
-func (a *App) createCandidate(ctx context.Context, kbID, question string, aliases []string, answer, source string, evidence any, confidence float64) (string, error) {
-	return insertCandidate(ctx, a.db, kbID, question, aliases, answer, source, evidence, confidence, replyImage{})
-}
-
 type rowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}
-
-func insertCandidate(ctx context.Context, db rowQuerier, kbID, question string, aliases []string, answer, source string, evidence any, confidence float64, img replyImage) (string, error) {
-	return insertCandidateWithMerge(ctx, db, kbID, question, aliases, answer, source, evidence, confidence, img, knowledgeReconcileResult{Action: "create"})
 }
 
 func insertCandidateWithMerge(ctx context.Context, db rowQuerier, kbID, question string, aliases []string, answer, source string, evidence any, confidence float64, img replyImage, merge knowledgeReconcileResult) (string, error) {
@@ -58,8 +50,8 @@ func insertCandidateWithMerge(ctx context.Context, db rowQuerier, kbID, question
 	}
 	meta, data := materialColumns(items)
 	var id string
-	err := db.QueryRow(ctx, `INSERT INTO knowledge_candidates(knowledge_base_id,question,aliases,answer,source,evidence,confidence,image_mime,image_data,material_meta,material_data,target_entry_id,merge_action,merge_reason) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id::text`,
-		kb, strings.TrimSpace(question), string(aj), strings.TrimSpace(answer), source, string(ej), confidence, nullString(img.mime), img.data, meta, data, target, mergeAction, strings.TrimSpace(merge.Reason)).Scan(&id)
+	err := db.QueryRow(ctx, `INSERT INTO knowledge_candidates(knowledge_base_id,question,aliases,answer,source,evidence,confidence,material_meta,material_data,target_entry_id,merge_action,merge_reason) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12) RETURNING id::text`,
+		kb, strings.TrimSpace(question), string(aj), strings.TrimSpace(answer), source, string(ej), confidence, meta, data, target, mergeAction, strings.TrimSpace(merge.Reason)).Scan(&id)
 	return id, err
 }
 
@@ -107,9 +99,6 @@ func publishCandidate(ctx context.Context, tx pgx.Tx, candidateID, kbID, questio
 		}
 		img = replyImage{plan: uploadedPlan(items)}
 		hasMaterialChange = true
-	} else {
-		img = *replacement
-		hasMaterialChange = img.data != nil
 	}
 
 	effectiveAction := strings.TrimSpace(overrideMergeAction)
@@ -192,8 +181,8 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kbID, question string, aliases 
 	}
 	meta, data := materialColumns(items)
 	var id string
-	if err := tx.QueryRow(ctx, `INSERT INTO knowledge_entries(knowledge_base_id,question,aliases,answer,source,source_refs,created_by,image_mime,image_data,material_meta,material_data) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9,$10,$11) RETURNING id::text`,
-		kbID, question, string(aj), answer, source, string(refs), by, nullString(img.mime), img.data, meta, data).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO knowledge_entries(knowledge_base_id,question,aliases,answer,source,source_refs,created_by,material_meta,material_data) VALUES($1,$2,$3::jsonb,$4,$5,$6::jsonb,$7,$8,$9) RETURNING id::text`,
+		kbID, question, string(aj), answer, source, string(refs), by, meta, data).Scan(&id); err != nil {
 		return "", err
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO agent_jobs(kind,payload,dedupe_key) VALUES('index_entry',jsonb_build_object('entryId',$1::text),'index_entry:'||$1::text)`, id)
@@ -204,7 +193,7 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kbID, question string, aliases 
 
 func (a *App) listCandidates(c *gin.Context) {
 	status := c.DefaultQuery("status", "pending")
-	queryList(c, a, `SELECT k.id::text,`+materialListSQL("k", "candidates")+` AS materials,k.image_data IS NOT NULL AS "hasImage",CASE WHEN k.image_data IS NOT NULL THEN '/api/knowledge/candidates/'||k.id::text||'/image' END AS "imageUrl",k.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",k.question,k.aliases,k.answer,k.source,k.evidence,k.confidence,k.status,k.entry_id::text AS "entryId",k.target_entry_id::text AS "targetEntryId",k.merge_action AS "mergeAction",k.merge_reason AS "mergeReason",COALESCE(te.question,'') AS "targetQuestion",COALESCE(te.answer,'') AS "targetAnswer",te.updated_at AS "targetUpdatedAt",k.review_note AS "reviewNote",k.created_at AS "createdAt",k.reviewed_at AS "reviewedAt"
+	queryList(c, a, `SELECT k.id::text,`+materialListSQL("k", "candidates")+` AS materials,k.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",k.question,k.aliases,k.answer,k.source,k.evidence,k.confidence,k.status,k.entry_id::text AS "entryId",k.target_entry_id::text AS "targetEntryId",k.merge_action AS "mergeAction",k.merge_reason AS "mergeReason",COALESCE(te.question,'') AS "targetQuestion",COALESCE(te.answer,'') AS "targetAnswer",te.updated_at AS "targetUpdatedAt",k.review_note AS "reviewNote",k.created_at AS "createdAt",k.reviewed_at AS "reviewedAt"
 		FROM knowledge_candidates k LEFT JOIN knowledge_bases kb ON kb.id=k.knowledge_base_id LEFT JOIN knowledge_entries te ON te.id=k.target_entry_id WHERE ($1='all' OR k.status=$1) AND ($2='' OR k.evidence @> jsonb_build_array(jsonb_build_object('conversationId',$2::text))) ORDER BY k.created_at DESC LIMIT 300`, status, c.Query("conversationId"))
 }
 
@@ -216,7 +205,7 @@ func (a *App) approveCandidateAPI(c *gin.Context) {
 		return
 	}
 	var replacement *replyImage
-	if img.plan != nil || img.data != nil || in.RemoveImage {
+	if img.plan != nil {
 		replacement = &img
 	}
 	id, err := a.approveCandidateWithMerge(c, c.Param("id"), in.KnowledgeBaseID, in.Question, in.Aliases, in.Answer, c.GetString("userId"), in.Note, replacement, in.TargetEntryID, in.MergeAction)
@@ -259,7 +248,7 @@ func (a *App) listEntries(c *gin.Context) {
 		n := itoa(len(args))
 		where = append(where, "(e.question ILIKE $"+n+" OR e.answer ILIKE $"+n+")")
 	}
-	queryList(c, a, `SELECT e.id::text,`+materialListSQL("e", "entries")+` AS materials,e.image_data IS NOT NULL AS "hasImage",CASE WHEN e.image_data IS NOT NULL THEN '/api/knowledge/entries/'||e.id::text||'/image' END AS "imageUrl",e.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",e.question,e.aliases,e.answer,e.source,e.status,e.index_status AS "indexStatus",e.index_error AS "indexError",e.version,e.revision_history AS "revisionHistory",e.hit_count AS "hitCount",e.helpful_count AS "helpfulCount",e.unhelpful_count AS "unhelpfulCount",e.last_hit_at AS "lastHitAt",e.created_at AS "createdAt",e.updated_at AS "updatedAt"
+	queryList(c, a, `SELECT e.id::text,`+materialListSQL("e", "entries")+` AS materials,e.knowledge_base_id::text AS "knowledgeBaseId",kb.name AS "knowledgeBaseName",e.question,e.aliases,e.answer,e.source,e.status,e.index_status AS "indexStatus",e.index_error AS "indexError",e.version,e.revision_history AS "revisionHistory",e.hit_count AS "hitCount",e.helpful_count AS "helpfulCount",e.unhelpful_count AS "unhelpfulCount",e.last_hit_at AS "lastHitAt",e.created_at AS "createdAt",e.updated_at AS "updatedAt"
 		FROM knowledge_entries e JOIN knowledge_bases kb ON kb.id=e.knowledge_base_id WHERE `+strings.Join(where, " AND ")+` ORDER BY e.updated_at DESC LIMIT 500`, args...)
 }
 
@@ -273,19 +262,12 @@ type entryInput struct {
 	TargetEntryID   string   `json:"targetEntryId" form:"targetEntryId"`
 	MergeAction     string   `json:"mergeAction" form:"mergeAction"`
 	Materials       []string `json:"materials" form:"-"`
-	RemoveImage     bool     `json:"removeImage" form:"removeImage"`
 }
 
 func (in *entryInput) bind(c *gin.Context) (replyImage, error) {
 	img, err := bindReplyImage(c, in)
 	if in.Materials != nil {
 		img.plan = &materialPlan{order: in.Materials}
-	}
-	if err == nil && in.RemoveImage && (img.data != nil || img.plan != nil) {
-		err = fmt.Errorf("替换图片和移除图片不能同时选择")
-	}
-	if err == nil && in.RemoveImage {
-		img.plan = &materialPlan{}
 	}
 	return img, err
 }
@@ -347,9 +329,9 @@ func (a *App) updateEntryAPI(c *gin.Context) {
 		}
 		meta, data = materialColumns(items)
 	}
-	tag, err := tx.Exec(c, `UPDATE knowledge_entries SET material_meta=coalesce($9,material_meta),material_data=coalesce($10,material_data),image_mime=CASE WHEN $6 THEN $7 ELSE image_mime END,image_data=CASE WHEN $6 THEN $8 ELSE image_data END,question=$1,aliases=$2::jsonb,answer=$3,status=$4,version=version+1,index_status='pending',updated_at=now(),
+	tag, err := tx.Exec(c, `UPDATE knowledge_entries SET material_meta=coalesce($6,material_meta),material_data=coalesce($7,material_data),question=$1,aliases=$2::jsonb,answer=$3,status=$4,version=version+1,index_status='pending',updated_at=now(),
 		helpful_count=CASE WHEN status='review' AND $4='published' THEN 0 ELSE helpful_count END,unhelpful_count=CASE WHEN status='review' AND $4='published' THEN 0 ELSE unhelpful_count END WHERE id=$5`,
-		strings.TrimSpace(in.Question), string(aj), strings.TrimSpace(in.Answer), in.Status, c.Param("id"), img.data != nil || in.RemoveImage, nullString(img.mime), img.data, meta, data)
+		strings.TrimSpace(in.Question), string(aj), strings.TrimSpace(in.Answer), in.Status, c.Param("id"), meta, data)
 	if err != nil || tag.RowsAffected() == 0 {
 		fail(c, 404, "not_found", "条目不存在")
 		return
@@ -408,7 +390,7 @@ func (a *App) answerGap(c *gin.Context) {
 	var id string
 	if reconcile.Action == "update" && reconcile.TargetEntryID != "" {
 		var overwriteImg *replyImage
-		if img.plan != nil || img.data != nil {
+		if img.plan != nil {
 			overwriteImg = &img
 		}
 		overwrittenID, found, oerr := overwriteEntry(c, tx, reconcile.TargetEntryID, in.KnowledgeBaseID, reconcile.Question, reconcile.Aliases, reconcile.Answer, "gap", refs, reconcile.Reason, overwriteImg)
@@ -461,7 +443,7 @@ func (a *App) createFeedback(c *gin.Context) {
 		fail(c, 400, "invalid_request", err.Error())
 		return
 	}
-	if (img.data != nil || img.plan != nil && len(img.plan.order) > 0) && strings.TrimSpace(in.CorrectedAnswer) == "" {
+	if img.plan != nil && len(img.plan.order) > 0 && strings.TrimSpace(in.CorrectedAnswer) == "" {
 		fail(c, 400, "invalid_request", "附图纠错需要填写纠正答案")
 		return
 	}
@@ -543,9 +525,7 @@ func (a *App) markFeedbackRead(c *gin.Context) {
 		IDs []string
 		All bool
 	}
-	if id := c.Param("id"); id != "" {
-		in.IDs = []string{id}
-	} else if c.ShouldBindJSON(&in) != nil || in.All == (len(in.IDs) > 0) || len(in.IDs) > 1000 {
+	if c.ShouldBindJSON(&in) != nil || in.All == (len(in.IDs) > 0) || len(in.IDs) > 1000 {
 		fail(c, 400, "invalid_request", "请指定反馈编号或 all")
 		return
 	}

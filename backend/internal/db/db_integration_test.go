@@ -26,6 +26,24 @@ func TestPostgresPgvectorAndSkipLocked(t *testing.T) {
 	if err = Migrate(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+	// 再次执行 Migrate 必须跳过已登记迁移，不得重建已清理的旧表或报错。
+	if err = Migrate(ctx, pool); err != nil {
+		t.Fatalf("second Migrate failed: %v", err)
+	}
+	var appliedCount int
+	if err = pool.QueryRow(ctx, "SELECT count(*) FROM schema_migrations").Scan(&appliedCount); err != nil || appliedCount < 53 {
+		t.Fatalf("unexpected schema_migrations count=%d err=%v", appliedCount, err)
+	}
+	for _, dropped := range []string{"message_retractions", "support_agents", "personality_presets", "user_profiles", "conversation_support_config"} {
+		var reg *string
+		if err = pool.QueryRow(ctx, "SELECT to_regclass($1)::text", dropped).Scan(&reg); err != nil || reg != nil {
+			t.Fatalf("legacy relation %s still exists: reg=%v err=%v", dropped, reg, err)
+		}
+	}
+	var legacyImageCols int
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('knowledge_entries','knowledge_candidates') AND column_name IN ('image_mime','image_data')`).Scan(&legacyImageCols); err != nil || legacyImageCols != 0 {
+		t.Fatalf("legacy image columns still exist: count=%d err=%v", legacyImageCols, err)
+	}
 
 	var columnExists bool
 	if err = pool.QueryRow(ctx, `SELECT EXISTS(

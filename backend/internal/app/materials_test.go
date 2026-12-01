@@ -8,7 +8,6 @@ import (
 	"os"
 	"testing"
 
-	"ai-bot/backend/internal/db"
 	"github.com/gin-gonic/gin"
 )
 
@@ -75,47 +74,5 @@ func TestMixedMaterialsEditing(t *testing.T) {
 	send(req, 200)
 	if len(list()) != 0 {
 		t.Fatal("clear failed")
-	}
-}
-
-func TestMaterialMigrationPreservesLegacyMedia(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
-	ctx := t.Context()
-	pool := newIntegrationSchema(t, ctx, dsn)
-	_, err := pool.Exec(ctx, "DROP TRIGGER sync_materials ON knowledge_entries; DROP TRIGGER sync_materials ON knowledge_candidates")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pic := demoPNG(t)
-	var kb string
-	if err := pool.QueryRow(ctx, "INSERT INTO knowledge_bases(name) VALUES('legacy') RETURNING id").Scan(&kb); err != nil {
-		t.Fatal(err)
-	}
-	owners := map[string]string{}
-	for _, table := range []string{"knowledge_candidates", "knowledge_entries"} {
-		var id string
-		if err := pool.QueryRow(ctx, "INSERT INTO "+table+"(question,answer,source,knowledge_base_id,image_data,image_mime) VALUES('q','a','manual',$1,$2,'image/png') RETURNING id", kb, pic).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		owners[table] = id
-	}
-	ids := map[string]string{}
-	for range 2 {
-		if err := db.Migrate(ctx, pool); err != nil {
-			t.Fatal(err)
-		}
-		for table, id := range owners {
-			items, err := loadMaterials(ctx, pool, table, id, false)
-			if err != nil || len(items) != 1 || !bytes.Equal(items[0].Data, pic) || items[0].Kind != "image" || items[0].ID == "" {
-				t.Fatalf("migration %s: %v", table, err)
-			}
-			if prev := ids[table]; prev != "" && prev != items[0].ID {
-				t.Fatal("unstable migrated ID")
-			}
-			ids[table] = items[0].ID
-		}
 	}
 }

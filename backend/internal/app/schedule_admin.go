@@ -14,13 +14,11 @@ type scheduleInput struct {
 }
 
 func (a *App) scheduledPostRoutes(r *gin.RouterGroup) {
-	for _, path := range []string{"/schedules", "/conversations/:id/schedules"} {
-		g := r.Group(path, validateScheduleID)
-		g.GET("", a.listSchedules)
-		g.POST("", a.saveSchedule)
-		g.PUT("/:item", a.saveSchedule)
-		g.DELETE("/:item", a.deleteSchedule)
-	}
+	g := r.Group("/schedules", validateScheduleID)
+	g.GET("", a.listSchedules)
+	g.POST("", a.saveSchedule)
+	g.PUT("/:item", a.saveSchedule)
+	g.DELETE("/:item", a.deleteSchedule)
 	r.POST("/schedules/:item/test", validateScheduleID, a.testSchedule)
 	r.GET("/schedules/:item/runs", validateScheduleID, func(c *gin.Context) {
 		queryList(c, a, `SELECT r.id::text AS id,r.created_at AS "createdAt",r.is_test AS "isTest",c.name AS "groupName",b.name AS "botName",
@@ -40,29 +38,15 @@ func validateScheduleID(c *gin.Context) {
 	}
 }
 
-// The former group endpoint can manage single-group tasks only.
-const singleSchedule = `(NOT s.all_groups AND ARRAY(SELECT conversation_id FROM schedule_targets WHERE schedule_id=s.id)=ARRAY[$1::uuid])`
-
 func (a *App) listSchedules(c *gin.Context) {
-	q := `SELECT s.id::text AS id,s.name,to_char(s.send_time,'HH24:MI') AS "sendTime",s.instruction,s.format,s.source,s.enabled,s.all_groups AS "allGroups",
+	queryList(c, a, `SELECT s.id::text AS id,s.name,to_char(s.send_time,'HH24:MI') AS "sendTime",s.instruction,s.format,s.source,s.enabled,s.all_groups AS "allGroups",
  ARRAY(SELECT conversation_id::text FROM schedule_targets WHERE schedule_id=s.id ORDER BY conversation_id) AS "groupIds",
  coalesce((SELECT service_id::text FROM schedule_targets WHERE schedule_id=s.id LIMIT 1),'') AS "serviceId"
- FROM scheduled_posts s`
-	if id := c.Param("id"); id != "" {
-		queryList(c, a, q+" WHERE "+singleSchedule+" ORDER BY s.send_time,s.id", id)
-		return
-	}
-	queryList(c, a, q+" ORDER BY s.send_time,s.id")
+ FROM scheduled_posts s ORDER BY s.send_time,s.id`)
 }
 
 func (a *App) deleteSchedule(c *gin.Context) {
-	q := "DELETE FROM scheduled_posts s WHERE s.id=$1"
-	args := []any{c.Param("item")}
-	if id := c.Param("id"); id != "" {
-		q = "DELETE FROM scheduled_posts s WHERE " + singleSchedule + " AND s.id=$2"
-		args = []any{id, c.Param("item")}
-	}
-	tag, err := a.db.Exec(c, q, args...)
+	tag, err := a.db.Exec(c, "DELETE FROM scheduled_posts s WHERE s.id=$1", c.Param("item"))
 	if err != nil {
 		fail(c, 500, "database_error", "删除失败")
 		return
@@ -80,22 +64,12 @@ func (a *App) saveSchedule(c *gin.Context) {
 		fail(c, 400, "invalid_request", "任务格式有误")
 		return
 	}
-	group := c.Param("id")
-	if group != "" {
-		in.GroupIDs = []string{group}
-		in.AllGroups = false
-	} else {
-		in.ServiceID = ""
-	}
+	in.ServiceID = ""
 	in.Instruction = strings.TrimSpace(in.Instruction)
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" && group != "" {
-		in.Name = string([]rune(in.Instruction)[:min(40, len([]rune(in.Instruction)))])
-	}
 	at, err := time.Parse("15:04", in.SendTime)
 	if in.Name == "" || len([]rune(in.Name)) > 120 || err != nil || at.Format("15:04") != in.SendTime || in.Instruction == "" || len([]rune(in.Instruction)) > 4000 ||
-		(in.Source != "web" && in.Source != "group" && in.Source != "instruction") || (in.Format != "text" && in.Format != "image" && in.Format != "link") || (!in.AllGroups && len(in.GroupIDs) == 0) ||
-		(in.ServiceID != "" && parseUUID(in.ServiceID) != nil) {
+		(in.Source != "web" && in.Source != "group" && in.Source != "instruction") || (in.Format != "text" && in.Format != "image" && in.Format != "link") || (!in.AllGroups && len(in.GroupIDs) == 0) {
 		fail(c, 400, "invalid_request", "请检查任务名称、时间、内容和目标群")
 		return
 	}
@@ -120,14 +94,8 @@ func (a *App) saveSchedule(c *gin.Context) {
 		err = tx.QueryRow(c, `INSERT INTO scheduled_posts(name,send_time,instruction,source,format,enabled,all_groups)
  VALUES($1,$2::text::time,$3,$4,$5,$6,$7) RETURNING id::text`, args...).Scan(&id)
 	} else {
-		if group != "" {
-			var found string
-			err = tx.QueryRow(c, "SELECT s.id FROM scheduled_posts s WHERE "+singleSchedule+" AND s.id=$2 FOR UPDATE", group, id).Scan(&found)
-		}
-		if err == nil {
-			err = tx.QueryRow(c, `UPDATE scheduled_posts SET name=$1,send_time=$2::text::time,instruction=$3,source=$4,format=$5,enabled=$6,all_groups=$7,
+		err = tx.QueryRow(c, `UPDATE scheduled_posts SET name=$1,send_time=$2::text::time,instruction=$3,source=$4,format=$5,enabled=$6,all_groups=$7,
  revision=gen_random_uuid(),updated_at=now() WHERE id=$8 RETURNING id::text`, append(args, id)...).Scan(&id)
-		}
 	}
 	if err == pgx.ErrNoRows {
 		fail(c, 404, "not_found", "任务不存在")
@@ -137,13 +105,16 @@ func (a *App) saveSchedule(c *gin.Context) {
 		_, err = tx.Exec(c, "DELETE FROM schedule_targets WHERE schedule_id=$1 AND NOT(conversation_id=ANY(coalesce($2::uuid[],'{}')))", id, in.GroupIDs)
 	}
 	if err == nil && len(in.GroupIDs) > 0 {
-		tag, e := tx.Exec(c, `INSERT INTO schedule_targets(schedule_id,conversation_id,service_id) SELECT $1,c.id,$3::uuid FROM conversations c
- WHERE c.type='group' AND c.id=ANY($2::uuid[]) AND ($3::uuid IS NULL OR EXISTS(SELECT FROM bot_services b WHERE b.id=$3 AND b.bot_id=c.bot_id))
- ON CONFLICT(schedule_id,conversation_id) DO UPDATE SET service_id=CASE WHEN $4 THEN excluded.service_id ELSE schedule_targets.service_id END`, id, in.GroupIDs, nullString(in.ServiceID), group != "")
+		tag, e := tx.Exec(c, `INSERT INTO schedule_targets(schedule_id,conversation_id,service_id) SELECT $1,c.id,NULL FROM conversations c
+ WHERE c.type='group' AND c.id=ANY($2::uuid[])
+ ON CONFLICT(schedule_id,conversation_id) DO NOTHING`, id, in.GroupIDs)
 		err = e
 		if err == nil && int(tag.RowsAffected()) != len(in.GroupIDs) {
-			fail(c, 400, "invalid_groups", "目标包含重复或无效的群")
-			return
+			var existingCount int
+			if cErr := tx.QueryRow(c, "SELECT count(*) FROM schedule_targets WHERE schedule_id=$1 AND conversation_id=ANY($2::uuid[])", id, in.GroupIDs).Scan(&existingCount); cErr != nil || existingCount != len(in.GroupIDs) {
+				fail(c, 400, "invalid_groups", "目标包含重复或无效的群")
+				return
+			}
 		}
 	}
 	if err != nil || tx.Commit(c) != nil {

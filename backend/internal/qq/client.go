@@ -107,12 +107,7 @@ func (c *Client) SendWithReceipt(ctx context.Context, m domain.OutboundMessage) 
 		payload["markdown"] = map[string]any{"content": content, "force_verify_image_resource": strings.Contains(content, "![")}
 		delete(payload, "content")
 	}
-	isAck := hasPartType(m.Parts, "ark_ack")
-	if isAck {
-		payload["msg_type"] = 3
-		payload["ark"] = processingArk()
-		delete(payload, "markdown")
-	} else if image := firstImage(m.Parts); image != nil && m.Format != "markdown" {
+	if image := firstImage(m.Parts); image != nil && m.Format != "markdown" {
 		fileInfo, err := c.uploadImage(ctx, token, prefix+"/files", *image)
 		if err != nil {
 			return Receipt{}, err
@@ -133,15 +128,6 @@ func (c *Client) SendWithReceipt(ctx context.Context, m domain.OutboundMessage) 
 		}
 	}
 	id, err := c.sendPayload(ctx, token, prefix+"/messages", payload)
-	if err != nil && isAck {
-		fallback := textPayload(m)
-		fallback["content"] = "👀"
-		fallbackID, fallbackErr := c.sendPayload(ctx, token, prefix+"/messages", fallback)
-		if fallbackErr != nil {
-			return Receipt{}, fmt.Errorf("QQ ARK send failed (%v); text fallback failed: %w", err, fallbackErr)
-		}
-		return fallbackID, nil
-	}
 	if err != nil && m.Format == "markdown" {
 		fallback := textPayload(m)
 		fallbackID, fallbackErr := c.sendPayload(ctx, token, prefix+"/messages", fallback)
@@ -174,24 +160,13 @@ func textPayload(m domain.OutboundMessage) map[string]any {
 	return payload
 }
 
-func (c *Client) Retract(ctx context.Context, conversationType, conversationID, messageID string) error {
-	return c.retract(ctx, conversationType, conversationID, messageID, true)
-}
-
 func (c *Client) RetractMemberMessage(ctx context.Context, group, messageID string) error {
-	return c.retract(ctx, "group", group, messageID, false)
-}
-
-func (c *Client) retract(ctx context.Context, conversationType, conversationID, messageID string, allowMissing bool) error {
 	token, err := c.token(ctx)
 	if err != nil {
 		return err
 	}
-	prefix := "/v2/groups/" + url.PathEscape(conversationID)
-	if conversationType == "private" {
-		prefix = "/v2/users/" + url.PathEscape(conversationID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.APIBase+prefix+"/messages/"+url.PathEscape(messageID), nil)
+	path := "/v2/groups/" + url.PathEscape(group) + "/messages/" + url.PathEscape(messageID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.APIBase+path, nil)
 	if err != nil {
 		return err
 	}
@@ -203,9 +178,6 @@ func (c *Client) retract(ctx context.Context, conversationType, conversationID, 
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if allowMissing && resp.StatusCode == http.StatusNotFound {
-		return nil
-	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("QQ retract status %d: %s", resp.StatusCode, string(data))
 	}
@@ -238,31 +210,6 @@ func (c *Client) sendPayload(ctx context.Context, token, path string, payload ma
 		return Receipt{}, fmt.Errorf("QQ send returned no message id (code=%d message=%s)", out.Code, out.Message)
 	}
 	return out.Receipt, nil
-}
-
-func hasPartType(parts []domain.ContentPart, partType string) bool {
-	for _, part := range parts {
-		if part.Type == partType {
-			return true
-		}
-	}
-	return false
-}
-
-func processingArk() map[string]any {
-	return map[string]any{
-		"template_id": 23,
-		"kv": []map[string]any{
-			{"key": "#DESC#", "value": "👀"},
-			{"key": "#PROMPT#", "value": "👀 正在处理"},
-			{
-				"key": "#LIST#",
-				"obj": []map[string]any{
-					{"obj_kv": []map[string]string{{"key": "desc", "value": "已收到消息，正在思考…"}}},
-				},
-			},
-		},
-	}
 }
 
 func firstImage(parts []domain.ContentPart) *domain.ContentPart {

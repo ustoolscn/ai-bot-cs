@@ -83,7 +83,7 @@ func (a *App) overview(c *gin.Context) {
 
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM bots").Scan(&bots)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM conversations").Scan(&conversations)
-	_ = a.db.QueryRow(c, "SELECT count(*) FROM messages WHERE created_at>now()-interval '24 hours' AND event_type<>'PROCESSING_ACK'").Scan(&messages24h)
+	_ = a.db.QueryRow(c, "SELECT count(*) FROM messages WHERE created_at>now()-interval '24 hours'").Scan(&messages24h)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM webhook_events WHERE created_at>now()-interval '24 hours'").Scan(&totalEvents)
 	_ = a.db.QueryRow(c, `WITH recent_inbox AS (
 		SELECT
@@ -121,7 +121,6 @@ func (a *App) overview(c *gin.Context) {
 			LEFT JOIN outbox_tasks ot ON ot.message_id = x.id
 			WHERE x.conversation_id = m.conversation_id
 				AND x.direction = 'outbound'
-				AND x.event_type <> 'PROCESSING_ACK'
 				AND x.status <> 'merged'
 				AND coalesce(ot.status, '') <> 'merged'
 				AND coalesce(m.platform_message_id, '') <> ''
@@ -138,15 +137,15 @@ func (a *App) overview(c *gin.Context) {
 	FROM recent_inbox`).Scan(&triggered, &successful, &failedHandled, &repliedCount, &triggeredConversations)
 	_ = a.db.QueryRow(c, `SELECT COALESCE(avg(EXTRACT(EPOCH FROM (completed_at-started_at))*1000),0) FROM agent_runs WHERE completed_at IS NOT NULL AND started_at>now()-interval '24 hours'`).Scan(&averageLatencyMS)
 	_ = a.db.QueryRow(c, `SELECT count(*) FILTER(WHERE latency_ms>5000),count(*) FROM model_calls WHERE created_at>now()-interval '24 hours'`).Scan(&slowCalls, &modelCalls)
-	_ = a.db.QueryRow(c, `SELECT count(*) FILTER(WHERE t.status='sent'),count(*) FILTER(WHERE t.status IN ('sent','failed','expired')) FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE t.created_at>now()-interval '24 hours' AND m.event_type<>'PROCESSING_ACK'`).Scan(&sentDeliveries, &totalDeliveries)
+	_ = a.db.QueryRow(c, `SELECT count(*) FILTER(WHERE status='sent'),count(*) FILTER(WHERE status IN ('sent','failed','expired')) FROM outbox_tasks WHERE created_at>now()-interval '24 hours'`).Scan(&sentDeliveries, &totalDeliveries)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM inbox_tasks WHERE status IN ('pending','processing')").Scan(&inboxPending)
-	_ = a.db.QueryRow(c, `SELECT count(*) FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE t.status IN ('pending','processing') AND m.event_type<>'PROCESSING_ACK'`).Scan(&outboxPending)
+	_ = a.db.QueryRow(c, `SELECT count(*) FROM outbox_tasks WHERE status IN ('pending','processing')`).Scan(&outboxPending)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents WHERE status='pending'").Scan(&documentPending)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents WHERE status='processing'").Scan(&documentProcessing)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents WHERE status='ready'").Scan(&readyDocuments)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents WHERE status='failed'").Scan(&failedDocuments)
 	_ = a.db.QueryRow(c, "SELECT count(*) FROM knowledge_documents").Scan(&totalDocuments)
-	_ = a.db.QueryRow(c, `SELECT (SELECT count(*) FROM inbox_tasks WHERE status='failed' AND dismissed_at IS NULL)+(SELECT count(*) FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE (t.status='failed' OR (t.status='expired' AND coalesce(t.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AND t.dismissed_at IS NULL AND m.event_type<>'PROCESSING_ACK')+(SELECT count(*) FROM knowledge_documents WHERE status='failed' AND dismissed_at IS NULL)`).Scan(&failedTasks)
+	_ = a.db.QueryRow(c, `SELECT (SELECT count(*) FROM inbox_tasks WHERE status='failed' AND dismissed_at IS NULL)+(SELECT count(*) FROM outbox_tasks WHERE (status='failed' OR (status='expired' AND coalesce(last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AND dismissed_at IS NULL)+(SELECT count(*) FROM knowledge_documents WHERE status='failed' AND dismissed_at IS NULL)`).Scan(&failedTasks)
 
 	defaultChatID, defaultChatName := a.defaultChatProfileMeta(c)
 
@@ -157,7 +156,7 @@ func (a *App) overview(c *gin.Context) {
   WHEN t.status='completed' THEN coalesce(
    (SELECT CASE WHEN ot.status='processing' THEN '投递第 '||ot.msg_seq||' 段' ELSE '等待投递 · 第 '||ot.msg_seq||' 段' END
     FROM messages om JOIN outbox_tasks ot ON ot.message_id=om.id
-    WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.event_type<>'PROCESSING_ACK' AND om.status<>'merged'
+    WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.status<>'merged'
     AND coalesce(m.platform_message_id,'')<>'' AND om.reply_to_message_id=m.platform_message_id AND ot.status IN ('pending','processing')
     ORDER BY ot.msg_seq ASC LIMIT 1),
    '投递中')
@@ -168,20 +167,19 @@ func (a *App) overview(c *gin.Context) {
  ` + hitKnowledgeBasesSQL + ` AS "hitKnowledgeBases",
  coalesce(c.service_id::text, '') AS "serviceId",
  coalesce(svc.name, '') AS "serviceName",
- coalesce(mp.id::text, cfg.chat_profile_id::text, $1) AS "modelProfileId",
+ coalesce(mp.id::text, (CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, $1) AS "modelProfileId",
  coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(cmp.name,''), nullif(cmp.model,''), $2) AS "modelName"
  FROM inbox_tasks t JOIN messages m ON m.id=t.message_id JOIN conversations c ON c.id=m.conversation_id JOIN bots b ON b.id=m.bot_id
  LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
  LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id AND kind='chat' ORDER BY created_at DESC LIMIT 1) mc ON true
  LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
- LEFT JOIN conversation_support_config cfg ON cfg.id=c.id
- LEFT JOIN model_profiles cmp ON cmp.id=cfg.chat_profile_id
  LEFT JOIN bot_services svc ON svc.id=c.service_id
+ LEFT JOIN model_profiles cmp ON cmp.id=(CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)
  LEFT JOIN system_settings gs ON gs.key='agent_settings'
  WHERE t.status='processing'
     OR (t.status='completed' AND EXISTS (
       SELECT 1 FROM messages om JOIN outbox_tasks ot ON ot.message_id=om.id
-      WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.event_type<>'PROCESSING_ACK' AND om.status<>'merged'
+      WHERE om.conversation_id=m.conversation_id AND om.direction='outbound' AND om.status<>'merged'
       AND coalesce(m.platform_message_id,'')<>'' AND om.reply_to_message_id=m.platform_message_id AND ot.status IN ('pending','processing')
     ))
  ORDER BY coalesce(t.locked_at,m.created_at) ASC) q`, defaultChatID, defaultChatName).Scan(&active)
@@ -207,7 +205,7 @@ func (a *App) overview(c *gin.Context) {
 		fail(c, 500, "database_error", "读取知识索引失败")
 		return
 	}
-	err = a.db.QueryRow(c, `SELECT count(*) FILTER(WHERE status='pending'),count(*) FILTER(WHERE status='processing') FROM (SELECT status FROM inbox_tasks UNION ALL SELECT t.status FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.event_type<>'PROCESSING_ACK') tasks`).Scan(&queued, &processing)
+	err = a.db.QueryRow(c, `SELECT count(*) FILTER(WHERE status='pending'),count(*) FILTER(WHERE status='processing') FROM (SELECT status FROM inbox_tasks UNION ALL SELECT status FROM outbox_tasks) tasks`).Scan(&queued, &processing)
 	if err != nil {
 		fail(c, 500, "database_error", "读取队列失败")
 		return
@@ -250,7 +248,7 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
 		       CASE WHEN jsonb_typeof(ar.retrieved_chunks)='array' THEN jsonb_array_length(ar.retrieved_chunks) ELSE 0 END,
 		       COALESCE(t.status,'skipped'),COALESCE(ar.status,'pending'),
 		       COALESCE(mc.latency_ms,0),COALESCE(mp.name,mp.model,''),COALESCE(mc.error,''),
-		       COALESCE(mp.id::text, cfg.chat_profile_id::text, $1),
+		       COALESCE(mp.id::text, (CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, $1),
 		       COALESCE(c.service_id::text, ''),
 		       COALESCE(svc.name, ''),
 		       `+conversationKBArraySQL+`,
@@ -263,13 +261,12 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
  LEFT JOIN inbox_tasks t ON t.message_id=m.id
 		JOIN conversations c ON c.id=m.conversation_id
 		JOIN bots b ON b.id=m.bot_id
-		LEFT JOIN conversation_support_config cfg ON cfg.id=c.id
 		LEFT JOIN bot_services svc ON svc.id=c.service_id
 		LEFT JOIN system_settings gs ON gs.key='agent_settings'
 		LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
 		LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id ORDER BY CASE WHEN kind='chat' THEN 0 ELSE 1 END, created_at DESC LIMIT 1) mc ON true
 		LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
-		LEFT JOIN LATERAL (SELECT * FROM messages WHERE conversation_id=m.conversation_id AND direction='outbound' AND event_type<>'PROCESSING_ACK' AND reply_to_message_id=m.platform_message_id ORDER BY created_at DESC LIMIT 1) om ON true
+		LEFT JOIN LATERAL (SELECT * FROM messages WHERE conversation_id=m.conversation_id AND direction='outbound' AND reply_to_message_id=m.platform_message_id ORDER BY created_at DESC LIMIT 1) om ON true
 		LEFT JOIN outbox_tasks ot ON ot.message_id=om.id
 		LEFT JOIN LATERAL (
  SELECT bool_or(coalesce(task.status,x.status)='failed' OR (coalesce(task.status,x.status)='expired' AND coalesce(task.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AS failed,
@@ -277,7 +274,7 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
  bool_or(coalesce(task.status,x.status)='sent') AS sent,
  max(task.last_error) FILTER(WHERE coalesce(task.status,x.status)='failed' OR (coalesce(task.status,x.status)='expired' AND coalesce(task.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AS error
  FROM messages x LEFT JOIN outbox_tasks task ON task.message_id=x.id WHERE x.conversation_id=m.conversation_id
- AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' AND x.status<>'merged' AND coalesce(task.status,'')<>'merged' AND coalesce(m.platform_message_id,'')<>'' AND x.reply_to_message_id=m.platform_message_id) delivery ON true
+ AND x.direction='outbound' AND x.status<>'merged' AND coalesce(task.status,'')<>'merged' AND coalesce(m.platform_message_id,'')<>'' AND x.reply_to_message_id=m.platform_message_id) delivery ON true
  WHERE t.id IS NOT NULL OR gr.message_id IS NOT NULL
  ORDER BY m.event_at DESC LIMIT 10`, defaultChatID)
 	if err != nil {
@@ -337,7 +334,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatNa
 	if rs, err := a.db.Query(ctx, `SELECT b.id::text, b.name, b.enabled, b.status, b.last_event_at AS "lastEventAt",
 		coalesce(nullif(dmp.name,''), nullif(dmp.model,''), $1) AS "defaultModelName",
 		(SELECT count(*) FROM conversations c WHERE c.bot_id=b.id AND NOT c.bot_removed) AS "conversationCount",
-		(SELECT count(*) FROM messages m WHERE m.bot_id=b.id AND m.created_at>now()-interval '24 hours' AND m.event_type<>'PROCESSING_ACK') AS "messages24h",
+		(SELECT count(*) FROM messages m WHERE m.bot_id=b.id AND m.created_at>now()-interval '24 hours') AS "messages24h",
 		(SELECT count(*) FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.bot_id=b.id AND t.status='processing') AS "activeCount"
 		FROM bots b
 		LEFT JOIN model_profiles dmp ON dmp.id = b.default_chat_profile_id
@@ -370,18 +367,18 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatNa
 	if rs, err := a.db.Query(ctx, `WITH ranked AS (
 		SELECT c.id, c.bot_id, c.service_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
 			`+conversationKBArraySQL+` AS kb_ids,
-			coalesce(nullif(cfg.chat_profile_id::text, ''), $1) AS chat_profile_id,
+			coalesce(nullif((CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, ''), $1) AS chat_profile_id,
 			coalesce(ms.cnt, 0) AS messages24h,
 			coalesce(ms.last_at, c.updated_at) AS last_active_at,
 			row_number() OVER (PARTITION BY c.bot_id ORDER BY ms.last_at DESC NULLS LAST, c.updated_at DESC) AS rn,
 			EXISTS(SELECT 1 FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=c.id AND t.status='processing') AS is_active
 		FROM conversations c
+		JOIN bots b ON b.id = c.bot_id
 		LEFT JOIN bot_services svc ON svc.id = c.service_id
-		LEFT JOIN conversation_support_config cfg ON cfg.id = c.id
 		LEFT JOIN system_settings gs ON gs.key = 'agent_settings'
 		LEFT JOIN LATERAL (
 			SELECT count(*) AS cnt, max(event_at) AS last_at
-			FROM messages WHERE conversation_id=c.id AND created_at>now()-interval '24 hours' AND event_type<>'PROCESSING_ACK'
+			FROM messages WHERE conversation_id=c.id AND created_at>now()-interval '24 hours'
 		) ms ON true
 		WHERE NOT c.bot_removed
 	)
@@ -465,7 +462,7 @@ func (a *App) overviewAlerts(c *gin.Context) []map[string]any {
  CASE WHEN t.status='expired' THEN '回复已超过发送时限：' ELSE '发送 QQ 消息失败：' END||left(display_mentions(m,m.content),80),t.last_error,'回复未送达','critical',false
  FROM outbox_tasks t JOIN messages m ON m.id=t.message_id JOIN bots b ON b.id=m.bot_id
  LEFT JOIN messages i ON i.conversation_id=m.conversation_id AND i.direction='inbound' AND i.platform_message_id=m.reply_to_message_id
- WHERE (t.status='failed' OR (t.status='expired' AND coalesce(t.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AND t.dismissed_at IS NULL AND m.event_type<>'PROCESSING_ACK'
+ WHERE (t.status='failed' OR (t.status='expired' AND coalesce(t.last_error,'') NOT IN ('blacklisted or excluded','operator removed'))) AND t.dismissed_at IS NULL
  UNION ALL SELECT d.id::text,d.updated_at,'知识索引','document',NULL,d.id::text,d.knowledge_base_id::text,
  '文档索引失败：'||d.name,d.last_error,'知识检索可能不完整','warning',false
  FROM knowledge_documents d WHERE d.status='failed' AND d.dismissed_at IS NULL) failures ORDER BY time DESC LIMIT 8`)
@@ -526,7 +523,6 @@ func (a *App) overviewHourlyTrend(ctx context.Context) []map[string]any {
 				SELECT count(*) FROM messages m
 				WHERE m.created_at >= (h.h AT TIME ZONE 'Asia/Shanghai')
 					AND m.created_at < ((h.h + interval '1 hour') AT TIME ZONE 'Asia/Shanghai')
-					AND m.event_type <> 'PROCESSING_ACK'
 			), 0)::bigint AS messages,
 			coalesce((
 				SELECT count(*) FROM messages m

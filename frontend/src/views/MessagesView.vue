@@ -1,8 +1,6 @@
 <template>
-  <div ref="pageRef" class="content-page page-fill">
-    <section class="holo-hero">
-      <HoloBanner3D variant="messages" class="holo-hero-bg" :alert="failedCount > 0" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
+  <div class="content-page page-fill">
+    <section class="holo-hero" :class="{ 'is-alert': failedCount > 0 }">
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge" :class="{ 'is-alert': failedCount > 0 }"><i /><span>MESSAGE TELEMETRY STREAM</span></span>
@@ -72,11 +70,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
 import MessageDetailDrawer from '@/components/message/MessageDetailDrawer.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import type { MessageRecord } from '@/types'
 import { formatDuration, messageVerdict, statusText } from '@/utils/format'
 
-const pageRef = ref<HTMLElement>()
 const messages = ref<MessageRecord[]>([])
 const repliedCount = computed(() => messages.value.filter(m => !m.handoffStatus && m.status === 'success').length)
 const handoffCount = computed(() => messages.value.filter(m => Boolean(m.handoffStatus)).length)
@@ -151,7 +147,7 @@ async function removeMessage(row: MessageRecord) {
   }
 }
 function exportRows() { const csv = ['时间,机器人,会话,问题,结论,Token', ...filtered.value.map(m => `"${m.time}","${m.botName}","${m.conversationName}","${m.question.replaceAll('"','""')}","${messageVerdict(m).text || statusText(m.status)}","${m.tokens}"`)].join('\n'); const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'})); a.download='messages.csv'; a.click(); URL.revokeObjectURL(a.href); ElMessage.success('消息记录已导出') }
-useAdminEvents(['messages','message_retractions','agent_runs','model_calls','tool_calls','outbox_tasks','inbox_tasks','message_stages','group_reviews','blocked_users'], () => load(true))
+useAdminEvents(['messages','agent_runs','model_calls','tool_calls','outbox_tasks','inbox_tasks','message_stages','group_reviews','blocked_users'], () => load(true))
 </script>
 
 <style scoped>

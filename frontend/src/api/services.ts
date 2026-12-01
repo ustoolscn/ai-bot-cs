@@ -25,6 +25,7 @@ export interface ServiceSettings {
   replyMaxWaitSeconds: number
   liveData: LiveDataSettings
 }
+
 export interface BotService {
   id: string
   name: string

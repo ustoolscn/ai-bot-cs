@@ -43,74 +43,6 @@ func TestClientSendGroupMessage(t *testing.T) {
 	}
 }
 
-func TestClientSendProcessingArk(t *testing.T) {
-	var bodies []map[string]any
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/token":
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "token"})
-		case "/v2/users/user/messages":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			bodies = append(bodies, body)
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "ark-id"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer s.Close()
-
-	c := NewClient("app", "secret", s.URL, s.URL+"/token")
-	id, err := c.Send(context.Background(), domain.OutboundMessage{
-		ConversationType: "private", ConversationID: "user", ReplyToMessageID: "source", Text: "👀", Sequence: 1,
-		Parts: []domain.ContentPart{{Type: "ark_ack"}},
-	})
-	if err != nil || id != "ark-id" || len(bodies) != 1 {
-		t.Fatalf("id=%q bodies=%#v err=%v", id, bodies, err)
-	}
-	if bodies[0]["msg_type"] != float64(3) || bodies[0]["msg_seq"] != float64(1) {
-		t.Fatalf("unexpected ark body: %#v", bodies[0])
-	}
-	ark := bodies[0]["ark"].(map[string]any)
-	if ark["template_id"] != float64(23) {
-		t.Fatalf("unexpected ark payload: %#v", ark)
-	}
-}
-
-func TestClientFallsBackWhenPassiveArkIsRejected(t *testing.T) {
-	var bodies []map[string]any
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/token":
-			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "token"})
-		case "/v2/groups/group/messages":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			bodies = append(bodies, body)
-			if len(bodies) == 1 {
-				http.Error(w, "ark permission denied", http.StatusForbidden)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"id": "fallback-id"})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer s.Close()
-
-	c := NewClient("app", "secret", s.URL, s.URL+"/token")
-	id, err := c.Send(context.Background(), domain.OutboundMessage{
-		ConversationType: "group", ConversationID: "group", ReplyToMessageID: "source", Text: "👀", Sequence: 1,
-		Parts: []domain.ContentPart{{Type: "ark_ack"}},
-	})
-	if err != nil || id != "fallback-id" || len(bodies) != 2 {
-		t.Fatalf("id=%q bodies=%#v err=%v", id, bodies, err)
-	}
-	if bodies[0]["msg_type"] != float64(3) || bodies[1]["msg_type"] != float64(0) || bodies[1]["content"] != "👀" {
-		t.Fatalf("unexpected fallback bodies: %#v", bodies)
-	}
-}
-
 func TestClientFallsBackWhenMarkdownIsRejected(t *testing.T) {
 	var bodies []map[string]any
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +77,7 @@ func TestClientFallsBackWhenMarkdownIsRejected(t *testing.T) {
 	}
 }
 
-func TestClientRetractGroupAndPrivateMessages(t *testing.T) {
+func TestClientRetractMemberMessage(t *testing.T) {
 	var paths []string
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -164,13 +96,10 @@ func TestClientRetractGroupAndPrivateMessages(t *testing.T) {
 	defer s.Close()
 
 	c := NewClient("app", "secret", s.URL, s.URL+"/token")
-	if err := c.Retract(context.Background(), "group", "group id", "group/message"); err != nil {
+	if err := c.RetractMemberMessage(context.Background(), "group id", "group/message"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Retract(context.Background(), "private", "user id", "private/message"); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"/v2/groups/group%20id/messages/group%2Fmessage", "/v2/users/user%20id/messages/private%2Fmessage"}
+	want := []string{"/v2/groups/group%20id/messages/group%2Fmessage"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths=%#v want=%#v", paths, want)
 	}

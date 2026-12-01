@@ -1,8 +1,6 @@
 <template>
   <div ref="pageRef" class="content-page page-fill">
-    <section class="holo-hero">
-      <HoloBanner3D variant="ops" class="holo-hero-bg" :alert="failedKickCount > 0" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
+    <section class="holo-hero" :class="{ 'is-alert': failedKickCount > 0 }">
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge" :class="{ 'is-alert': failedKickCount > 0 }"><i /><span>COMMUNITY OPS & GUARD</span></span>
@@ -168,7 +166,6 @@ import { agentApi, formatTime, type BlockedAction, type BlockedUser } from '@/ap
 import { useAdminEvents } from '@/composables/useAdminEvents'
 import EmptyState from '@/components/EmptyState.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import { animateStagger } from '@/utils/motion'
 import type { Conversation } from '@/types'
 

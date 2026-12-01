@@ -219,7 +219,7 @@ import LiveDataPanel from '@/components/agent/LiveDataPanel.vue'
 import StatusStylePicker from '@/components/agent/StatusStylePicker.vue'
 import { api } from '@/api'
 import { agentApi, defaultCompanionSettings, type Skill, type StatusImageStyle } from '@/api/agent'
-import { botServices, type BotService, type HandoffHours } from '@/api/support'
+import { botServices, type BotService, type HandoffHours } from '@/api/services'
 import { animateStagger } from '@/utils/motion'
 import type { KnowledgeBase, ModelProfile } from '@/types'
 

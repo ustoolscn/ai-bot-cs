@@ -1,5 +1,5 @@
 import type { AlertItem, Bot, ChatItem, ChatPage, Conversation, KnowledgeBase, MessageRecord, CostSummary, ModelProfile, SystemOverview } from '@/types'
-import type { Memory, MemoryMember, UserProfile } from '@/api/agent'
+import type { Memory } from '@/api/agent'
 
 export const mockBots: Bot[] = [
   { id: 'bot-qq-service', name: '客服小Q', appId: '102*******31', status: 'online', enabled: true, callbackPath: '/callbacks/qq/bot-qq-service', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-qq-service', lastEventAt: '刚刚' },
@@ -90,14 +90,6 @@ export const mockOverview: SystemOverview = {
   successfulCount: 22681,
   failedHandledCount: 1161,
   repliedCount: 18420,
-  metrics: [
-    { label: '总事件数', value: '23,842', trend: '18.6%', direction: 'up', good: false },
-    { label: '成功处理', value: '22,681', sub: '(95.1%)', trend: '12.4%', direction: 'up', good: true },
-    { label: '平均处理耗时', value: '1.28s', trend: '7.3%', direction: 'down', good: true },
-    { label: '超时率（>5s）', value: '0.73%', trend: '0.28pp', direction: 'down', good: true },
-    { label: '投递成功率', value: '98.6%', trend: '0.9pp', direction: 'up', good: true },
-    { label: '触发会话数', value: '6,842', trend: '15.2%', direction: 'up', good: false },
-  ],
   pipelines: [
     {
       id: 'msg-001',
@@ -144,9 +136,6 @@ export const mockOverview: SystemOverview = {
   ],
   alerts,
   stageAverages: [],
-  knowledge: { entries: 128, progress: 78.6, total: 24, completed: 15, indexing: 6, failed: 1, pending: 2, queues: [
-    { name: '产品手册库', progress: 92, eta: '5 分钟后' }, { name: '售后知识库', progress: 67, eta: '12 分钟后' }, { name: '活动文案库', progress: 45, eta: '18 分钟后' }, { name: '常见问题库', progress: 38, eta: '21 分钟后' }, { name: '行业资料库', progress: 22, eta: '32 分钟后' }, { name: '历史对话库', progress: 15, eta: '47 分钟后' },
-  ] },
   queues: { inbox: 3, outbox: 1, knowledge: 6, failed: 2 },
   topology: {
     bots: [
@@ -232,41 +221,7 @@ export function mockChat(conversationId: string): ChatPage {
   return { items: conversationId ? items : [], nextBefore: null }
 }
 
-export const mockMemoryDirectory: MemoryMember[] = [
-  { botId: 'bot-qq-service', botName: '客服小Q', conversationId: 'group-1002', conversationName: '售后服务群', conversationType: 'group', userId: 'member-zhouzhou', displayName: '周周', count: 3 },
-]
 export const mockMemories: Memory[] = [
   { id: 'mem-1', botId: 'bot-qq-service', botName: '客服小Q', userId: 'member-zhouzhou', displayName: '周周', kind: 'issue', content: '多次反馈充值到账慢', hasEmbedding: true, confidence: 0.9, pinned: false, source: 'extracted', updatedAt: minutesAgo(60) },
   { id: 'mem-2', botId: 'bot-qq-service', botName: '客服小Q', userId: 'member-zhouzhou', displayName: '周周', kind: 'preference', content: '希望先给结论再给步骤', hasEmbedding: true, confidence: 0.8, pinned: true, source: 'tool', updatedAt: minutesAgo(300) },
 ]
-export const mockProfile: UserProfile = {
-  conversationId: 'group-1002', userId: 'member-zhouzhou', content: '独立开发者，用 Python 接入接口，关心到账速度和稳定性。', updatedAt: minutesAgo(30),
-  persona: {
-    summary: '着急上线的独立开发者，说话直接，技术熟练，最在意稳定和到账速度',
-    observedTurns: 14, updatedAt: minutesAgo(30),
-    bigFive: {
-      openness: { score: 72, confidence: 0.6, evidence: '主动问新出的绘图模型怎么用' },
-      conscientiousness: { score: 64, confidence: 0.5, evidence: '每次都附上订单号和截图' },
-      extraversion: { score: 48, confidence: 0.3, evidence: '只在遇到问题时发言' },
-      agreeableness: { score: 58, confidence: 0.5, evidence: '得到答复后会说谢谢' },
-      stability: { score: 35, confidence: 0.7, evidence: '到账慢时连发三条催促' },
-    },
-    communication: {
-      verbosity: { score: 22, confidence: 0.8, evidence: '消息大多不超过 20 个字' },
-      formality: { score: 30, confidence: 0.6, evidence: '常用口语和缩写' },
-      directness: { score: 84, confidence: 0.8, evidence: '开门见山直接说要人工' },
-      patience: { score: 26, confidence: 0.7, evidence: '五分钟没回复就再次催促' },
-      emotion: { score: 55, confidence: 0.4 },
-      humor: null,
-      decision: { score: 70, confidence: 0.5, evidence: '会要求给出具体到账时间' },
-    },
-    expertise: { score: 76, confidence: 0.7, evidence: '能看懂接口报错并贴出请求参数', domains: ['API 接入', 'Python'] },
-    relationship: { satisfaction: { score: 42, confidence: 0.6, evidence: '两次反馈到账慢' }, trust: { score: 61, confidence: 0.5 }, mood: '着急', trend: 'down' },
-    roles: ['独立开发者', '付费用户'],
-    interests: ['绘图模型', '高并发通道'],
-    habits: ['晚上 9 点后活跃', '喜欢发截图'],
-    needs: ['充值尽快到账', '稳定的高并发通道'],
-    avoid: ['不要发长篇大论', '不要让他反复等待'],
-    tips: ['先给结论再给步骤', '主动告知预计时间'],
-  },
-}

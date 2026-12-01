@@ -181,6 +181,9 @@ func TestImageGenerationConfigurationAndTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = pool.Exec(ctx, "DELETE FROM schema_migrations WHERE name='027_image_profiles.sql'"); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err = db.Migrate(ctx, pool); err != nil {
 			t.Fatal(err)

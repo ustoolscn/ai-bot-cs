@@ -1,11 +1,9 @@
 <template>
-  <div ref="pageRef" class="content-page">
+  <div class="content-page">
     <PageHeader :title="(botName || '机器人') + ' 的 AI 客服'" :back="{ label: '机器人与客服', to: '/bots' }" description="一个机器人可以有多个 AI 客服，各自负责不同的网站或业务。在群的接待设置里选择由谁接待。">
       <el-button type="primary" :icon="Plus" @click="open('new')">添加 AI 客服</el-button>
     </PageHeader>
     <section class="holo-hero is-compact">
-      <HoloBanner3D variant="bots" class="holo-hero-bg" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge"><i /><span>AI SERVICE PERSONAS</span></span>
@@ -40,13 +38,10 @@ import { useRouter } from 'vue-router'
 import { Plus, ArrowRight } from '@element-plus/icons-vue'
 import PageHeader from '@/components/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import { useAdminEvents } from '@/composables/useAdminEvents'
 import { api } from '@/api'
-import { botServices, type BotService } from '@/api/support'
+import { botServices, type BotService } from '@/api/services'
 import type { ModelProfile } from '@/types'
-
-const pageRef = ref<HTMLElement>()
 
 const props = defineProps<{ botId: string }>()
 const router = useRouter()

@@ -55,7 +55,6 @@ func TestDecisionHistoryVisibilityAndWindow(t *testing.T) {
 		(7,7,'outbound','','HUMAN_REPLY','retracted',false,'retracted'),
 		(8,8,'inbound','global','','received',false,'global blocked'),
 		(9,9,'inbound','local','','received',false,'local blocked'),
-		(10,10,'outbound','','PROCESSING_ACK','sent',false,'ack'),
 		(11,11,'outbound','','AI_RESPONSE','pending',false,'pending'),
 		(12,12,'inbound','alice','','received',false,'还是不行'),
 		(12,13,'inbound','alice','','received',false,'later')

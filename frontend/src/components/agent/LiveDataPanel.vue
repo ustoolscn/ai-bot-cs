@@ -81,11 +81,11 @@ import { useAdminEvents } from '@/composables/useAdminEvents'
 import { computed, onMounted, ref } from 'vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
-import { agentApi, formatTime, type LiveData } from '@/api/agent'
+import { formatTime, type LiveData } from '@/api/agent'
 
 // blockedReason：设置有未保存的修改或实时数据未启用时，先不允许同步，避免后端按旧配置同步失败（400）。
-const props = defineProps<{ blockedReason?: string; source?: { get: () => Promise<LiveData>; refresh: () => Promise<LiveData> } }>()
-const api = () => props.source || agentApi.liveData
+const props = defineProps<{ blockedReason?: string; source: { get: () => Promise<LiveData>; refresh: () => Promise<LiveData> } }>()
+const api = () => props.source
 
 const serviceWindows = [{ key: 'hour', label: '最近 24 小时' }, { key: 'day', label: '最近 90 天' }] as const
 function metric(value: number | null, unit: string) { return value == null ? '暂无数据' : value + unit }

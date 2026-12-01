@@ -26,7 +26,7 @@ func (a *App) chatHistory(c *gin.Context) {
  (NOT m.context_excluded AND m.status<>'retracted' AND m.platform_message_id IS NOT NULL AND m.qq_ref_idx<>'') AS quotable
  FROM messages m JOIN bots b ON b.id=m.bot_id LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
  LEFT JOIN outbox_tasks t ON t.message_id=m.id LEFT JOIN messages ref ON ref.conversation_id=m.conversation_id AND ref.platform_message_id=m.reply_to_message_id
- WHERE m.conversation_id=$1 AND m.event_type<>'PROCESSING_ACK' AND ($2::uuid IS NULL OR (m.event_at,m.id)<(SELECT event_at,id FROM messages WHERE conversation_id=$1 AND id=$2))
+ WHERE m.conversation_id=$1 AND ($2::uuid IS NULL OR (m.event_at,m.id)<(SELECT event_at,id FROM messages WHERE conversation_id=$1 AND id=$2))
  ORDER BY m.event_at DESC,m.id DESC LIMIT $3`, cid, nullString(before), limit+1)
 	if err != nil {
 		fail(c, 500, "database_error", "读取聊天记录失败")

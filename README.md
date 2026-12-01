@@ -212,7 +212,7 @@ docker compose up -d --force-recreate app
 
 ## 智能客服能力（Agent）
 
-完整设计见 [`docs/PRODUCT_PLAN.md`](docs/PRODUCT_PLAN.md)。上线后建议按以下顺序配置：
+完整设计见 [`docs/PRODUCT_DOC.md`](docs/PRODUCT_DOC.md)。上线后建议按以下顺序配置：
 
 1. **智能体 → 回复风格**：调整人设与风格提示词，群聊/私聊目标字数；从官方客服真实回复中挑 5～10 条填入“示例对话”。
 2. **智能体 → 上下文与记忆**：选一个便宜快速的“辅助模型”（问题改写、摘要、质检、记忆抽取、客服答案挖掘都用它），选择候选知识默认发布到的知识库。
@@ -260,7 +260,7 @@ sh deploy/server-upgrade.sh /opt/ai-bot/deploy
 
 QQ 回调必须快速返回：服务会先完成验签、幂等入库和 ACK，再由后台任务调用知识库与大模型。QQ 回复仍通过 HTTP OpenAPI 发送，不需要 WebSocket。
 
-对需要 AI 回答的消息，系统会立即用同一条 `msg_id` 的 `msg_seq=1` 发送 ARK 23“正在处理”卡片；如果机器人尚未获得被动 ARK 权限，会自动降级为普通 `👀` 文本。AI 最终回复使用 `msg_seq=2`，并通过 QQ 原生自定义 Markdown（`msg_type=2`、`markdown.content`）发送，因此标题、列表、加粗、链接和公网图片可以直接渲染。正式回复成功或模型最终失败后，后台会在 QQ 允许的两分钟窗口内自动撤回处理中 ARK；撤回临时失败会重试。QQ 的独立“表情消息（sticker）”发送能力目前未开放给机器人，这里的即时反馈属于 ARK 消息，不是给原消息添加表情反应。
+对需要 AI 回答的消息，系统不再发送“正在处理”ARK 23 占位卡片；AI 正式回复直接从 `msg_seq=1` 起按序分条发送，纯文本回复默认通过 QQ 原生自定义 Markdown（`msg_type=2`、`markdown.content`）投递（不支持或失败时自动降级普通文本 `msg_type=0`），独立图片/视频则通过 QQ `/files` 上传并以 `msg_type=7` 发送。
 
 QQ 群聊和单聊消息事件只提供 `group_openid`、`member_openid` 或 `user_openid`，不提供真实群名、用户昵称和群总人数。管理端会生成便于区分的默认名称，支持手动改名；成员数表示系统通过消息和成员事件已识别的成员数量。
 

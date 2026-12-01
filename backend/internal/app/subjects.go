@@ -128,12 +128,7 @@ func (a *App) resolveSubjectTx(ctx context.Context, tx pgx.Tx, botID, convID, co
 	case botSubject != "":
 		subjectID = botSubject
 	default:
-		var profileContent string
-		var personaRaw []byte
-		if convID != "" && platformUserID != "" {
-			_ = tx.QueryRow(ctx, "SELECT coalesce(content,''),persona FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2", convID, platformUserID).Scan(&profileContent, &personaRaw)
-		}
-		if err := tx.QueryRow(ctx, `INSERT INTO memory_subjects(display_name,profile_content,persona) VALUES($1,$2,$3) RETURNING id::text`, displayName, profileContent, personaRaw).Scan(&subjectID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO memory_subjects(display_name) VALUES($1) RETURNING id::text`, displayName).Scan(&subjectID); err != nil {
 			return "", err
 		}
 	}

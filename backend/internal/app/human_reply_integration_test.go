@@ -115,7 +115,7 @@ func TestHumanReplyDelivery(t *testing.T) {
 			c.Request = httptest.NewRequest("POST", "/reply", bytes.NewBufferString(`{"text":"人工回复"}`))
 			c.Request.Header.Set("Content-Type", "application/json")
 			if tc.name == "passive group" || tc.name == "expired private" {
-				c.Request = pictureRequest(t, "/reply", map[string]string{"text": "人工回复"}, demoPNG(t))
+				c.Request = mediaRequest(t, "/reply", map[string]string{"text": "人工回复"}, "files", demoPNG(t))
 			}
 			ordered := tc.name == "ordered private"
 			if ordered {

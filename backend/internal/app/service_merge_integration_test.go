@@ -53,18 +53,8 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	bot := createdID(t, req("POST", "bots", map[string]any{"name": "robot", "appId": "qq", "appSecret": "secret", "enabled": true}, 201))
 	services := "bots/" + bot + "/services"
 	req("PUT", "agent/settings", map[string]any{"liveData": map[string]any{"baseUrl": "https://old.example"}, "liveDataAccessToken": "old-token", "stylePrompt": "global style"}, 200)
-	// Reconstruct the pre-023 service schema with a bound online group.
-	_, err = pool.Exec(ctx, "ALTER TABLE bot_services DROP COLUMN settings,DROP COLUMN instructions,ALTER COLUMN agent_id SET NOT NULL")
-	check(err)
-	var legacy, cid, mid string
-	check(pool.QueryRow(ctx, `WITH agent AS (INSERT INTO support_agents(name,instructions,personality_id) SELECT 'template','old role',id FROM personality_presets LIMIT 1 RETURNING id) INSERT INTO bot_services(bot_id,name,agent_id) SELECT $1,'old service',id FROM agent RETURNING id::text`, bot).Scan(&legacy))
-	check(pool.QueryRow(ctx, `INSERT INTO conversations(channel,bot_id,service_id,platform_id,type) VALUES('qq',$1,$2,'group','group') RETURNING id::text`, bot, legacy).Scan(&cid))
-	check(db.Migrate(ctx, pool))
-	s, role, _, err := a.conversationAgent(ctx, cid, a.agentSettings(ctx))
-	check(err)
-	if role != "old role" || !strings.Contains(s.StylePrompt, "global style") || s.LiveData.AccessTokenEnc == "" {
-		t.Fatal("legacy configuration lost")
-	}
+	var cid, mid string
+	check(pool.QueryRow(ctx, `INSERT INTO conversations(channel,bot_id,platform_id,type) VALUES('qq',$1,'group','group') RETURNING id::text`, bot).Scan(&cid))
 	check(pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,content) VALUES('qq',$1,$2,'inbound','hello') RETURNING id::text`, bot, cid).Scan(&mid))
 	newID := createdID(t, req("POST", services, map[string]any{"name": "independent", "instructions": "new role", "settings": map[string]any{"stylePrompt": "short", "toolNames": []string{}, "liveData": map[string]any{"enabled": true, "baseUrl": "https://new.example"}}}, 200))
 	_, err = pool.Exec(ctx, "UPDATE conversations SET service_id=$2 WHERE id=$1", cid, newID)
@@ -78,7 +68,7 @@ func TestServiceMergeAndMemory(t *testing.T) {
 		}
 		return s
 	}
-	s = effective()
+	s := effective()
 	if s.LiveData.AccessTokenEnc != "" || s.StylePrompt != "short" || toolSelected(&turnRuntime{settings: s}, "publish_html_page") {
 		t.Fatal("service isolation failed")
 	}
@@ -110,9 +100,10 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	if resp.StatusCode != 200 || strings.Contains(string(body), "unsafe()") || !strings.Contains(string(body), "hello") {
 		t.Fatal("published page")
 	}
-	profile := "conversations/" + cid + "/user-profiles/alice"
-	req("PUT", profile, map[string]string{"content": "喜欢简短答复"}, 200)
-	req("PUT", profile, map[string]string{"content": "手机号 13800138000"}, 400)
+	subjectID, err := a.resolveSubject(ctx, bot, cid, "group", "alice", "Alice", "")
+	check(err)
+	req("PUT", "subjects/"+subjectID, map[string]string{"profileContent": "喜欢简短答复"}, 200)
+	req("PUT", "subjects/"+subjectID, map[string]string{"profileContent": "手机号 13800138000"}, 400)
 	var ev evaluation
 	check(json.Unmarshal([]byte(`{"profile":"使用中文，喜欢简短答复","memories":[{"action":"add","content":"已迁移项目","confidence":1,"eventAt":"2025-03-01T00:00:00Z"}]}`), &ev))
 	check(a.applyExtractedMemory(ctx, ev, "喜欢简短答复", "[]", cid, "alice", "Alice", bot, mid, time.Now(), s))
@@ -133,14 +124,14 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	}
 	ev.Memories[0].Action = "delete"
 	check(a.applyExtractedMemory(ctx, ev, "", strings.Replace(known, "已迁移项目", "完成迁移", 1), cid, "alice", "Alice", bot, mid, time.Now(), s))
-	if !strings.Contains(string(req("GET", "memories/directory", nil, 200)), "alice") {
-		t.Fatal("missing profile-only user")
+	if !strings.Contains(string(req("GET", "subjects", nil, 200)), "alice") {
+		t.Fatal("missing profile-only subject")
 	}
 	memories := a.loadMemories(ctx, s, bot, cid, "alice", "", &queryEmbeddings{})
 	if len(memories) != 1 || memories[0].Kind != "profile" {
 		t.Fatal(memories)
 	}
-	req("DELETE", profile, nil, 200)
+	req("DELETE", "subjects/"+subjectID+"?mode=clear_profile", nil, 200)
 	_, err = pool.Exec(ctx, "INSERT INTO inbox_tasks(message_id,status,locked_at) VALUES($1,'processing',now())", mid)
 	check(err)
 	finish := a.startStage(ctx, mid, "测试环节")

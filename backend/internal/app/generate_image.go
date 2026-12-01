@@ -53,10 +53,6 @@ type imageGenOptions struct {
 	InputFidelity string
 }
 
-func (a *App) generateImage(ctx context.Context, cl *openai.Client, prompt string) (domain.ContentPart, error) {
-	return a.generateImageWithOptions(ctx, cl, imageGenOptions{Prompt: prompt})
-}
-
 func (a *App) generateImageWithOptions(ctx context.Context, cl *openai.Client, opts imageGenOptions) (domain.ContentPart, error) {
 	var empty domain.ContentPart
 	data, contentType, err := a.requestImageWithOptions(ctx, cl, opts)
@@ -69,10 +65,6 @@ func (a *App) generateImageWithOptions(ctx context.Context, cl *openai.Client, o
 		return empty, err
 	}
 	return domain.ContentPart{Type: "image", Filename: name, ContentType: contentType, StorageKey: stored, SizeBytes: int64(len(data))}, nil
-}
-
-func (a *App) requestImage(ctx context.Context, cl *openai.Client, prompt string) ([]byte, string, error) {
-	return a.requestImageWithOptions(ctx, cl, imageGenOptions{Prompt: prompt})
 }
 
 func (a *App) requestImageWithOptions(ctx context.Context, cl *openai.Client, opts imageGenOptions) ([]byte, string, error) {
@@ -452,10 +444,6 @@ type imageLimitError int
 
 func (e imageLimitError) Error() string {
 	return fmt.Sprintf("你今天在本会话的生图次数已用完（每日限额 %d 张），明天再来吧。", e)
-}
-
-func (a *App) generateLimitedImage(ctx context.Context, cid, uid, profile, prompt string) (domain.ContentPart, error) {
-	return a.generateLimitedImageWithOptions(ctx, cid, uid, profile, imageGenOptions{Prompt: prompt})
 }
 
 func (a *App) generateLimitedImageWithOptions(ctx context.Context, cid, uid, profile string, opts imageGenOptions) (domain.ContentPart, error) {

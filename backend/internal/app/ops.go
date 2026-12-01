@@ -89,7 +89,7 @@ func (a *App) humanReply(c *gin.Context) {
 		fail(c, 400, "invalid_request", err.Error())
 		return
 	}
-	if len(items) == 0 && img.data == nil && strings.TrimSpace(in.Text) == "" {
+	if len(items) == 0 && strings.TrimSpace(in.Text) == "" {
 		fail(c, 400, "invalid_request", "回复内容必填")
 		return
 	}
@@ -108,17 +108,6 @@ func (a *App) humanReply(c *gin.Context) {
 	if errors.As(err, &conflict) {
 		fail(c, 409, "ticket_handled", err.Error())
 		return
-	}
-	if err == nil && img.data != nil {
-		name := "人工回复" + imageExtension(img.mime)
-		var key string
-		key, err = a.images.Save(c, name, img.data)
-		if err == nil {
-			_, err = tx.Exec(c, "UPDATE messages SET parts=$1 WHERE id=$2", []domain.ContentPart{{Type: "image", Filename: name, ContentType: img.mime, SizeBytes: int64(len(img.data)), StorageKey: key}}, outID)
-			if err != nil {
-				_ = a.images.Delete(c, key)
-			}
-		}
 	}
 	ids := []string{outID}
 	if err == nil && len(items) > 0 {
@@ -272,14 +261,14 @@ func (a *App) listTools(c *gin.Context) {
 		return
 	}
 	enabled := map[string]bool{}
-	rows, _ := a.db.Query(c, "SELECT name,enabled FROM tool_definitions WHERE kind='http'")
-	for rows != nil && rows.Next() {
-		var n string
-		var e bool
-		_ = rows.Scan(&n, &e)
-		enabled[n] = e
-	}
-	if rows != nil {
+	if rows, qErr := a.db.Query(c, "SELECT name,enabled FROM tool_definitions WHERE kind='http'"); qErr == nil {
+		for rows.Next() {
+			var n string
+			var e bool
+			if rows.Scan(&n, &e) == nil {
+				enabled[n] = e
+			}
+		}
 		rows.Close()
 	}
 	custom := []gin.H{}

@@ -1,8 +1,6 @@
 <template>
   <div ref="pageRef" class="content-page wide page-fill">
-    <section class="holo-hero is-compact handoff-hero">
-      <HoloBanner3D variant="handoff" class="holo-hero-bg" :alert="openTicketCount > 0" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
+    <section class="holo-hero is-compact handoff-hero" :class="{ 'is-alert': openTicketCount > 0 }">
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge" :class="{ 'is-alert': openTicketCount > 0 }"><i /><span>HUMAN ESCALATION RADAR</span></span>
@@ -102,7 +100,6 @@ import { ChatLineSquare, CircleCheck, Document, Headset, Loading, Picture, Promo
 import { ElMessage, ElMessageBox } from 'element-plus'
 import EmptyState from '@/components/EmptyState.vue'
 import MsgText from '@/components/MsgText.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import { agentApi, formatTime, type Handoff, type HandoffMessage } from '@/api/agent'
 import type { MessageAttachment } from '@/types'
 import { useShellStore } from '@/stores/shell'

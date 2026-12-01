@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildLivePipelineSteps, stageToCommandNode } from './pipeline-steps'
+import { buildLivePipelineSteps } from './pipeline-steps'
 
 describe('pipeline-steps', () => {
   it('places context and memory recall before reply decision and tracks live progress', () => {
@@ -68,15 +68,5 @@ describe('pipeline-steps', () => {
     })
     expect(steps.find(s => s.key === 'knowledge')?.status).toBe('active')
     expect(steps.find(s => s.key === 'model')?.status).toBe('pending')
-  })
-
-  it('maps backend stage labels to 3D command nodes', () => {
-    expect(stageToCommandNode('记忆召回')).toBe('memory')
-    expect(stageToCommandNode('情绪与意图感知')).toBe('memory')
-    expect(stageToCommandNode('知识库检索')).toBe('knowledge')
-    expect(stageToCommandNode('问题改写')).toBe('knowledge')
-    expect(stageToCommandNode('模型生成 · 第 1 轮')).toBe('pipeline')
-    expect(stageToCommandNode('投递第 1 段')).toBe('delivery')
-    expect(stageToCommandNode('接单检查')).toBe('intake')
   })
 })

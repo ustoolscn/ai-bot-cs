@@ -1,8 +1,6 @@
 <template>
-  <div ref="pageRef" class="content-page">
+  <div class="content-page">
     <section class="holo-hero">
-      <HoloBanner3D variant="studio" class="holo-hero-bg" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge"><i /><span>AGENT FOUNDRY & EVAL</span></span>
@@ -100,12 +98,10 @@ import EmptyState from '@/components/EmptyState.vue'
 import SkillsPanel from '@/components/agent/SkillsPanel.vue'
 import ToolsPanel from '@/components/agent/ToolsPanel.vue'
 import EvalPanel from '@/components/agent/EvalPanel.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import { api } from '@/api'
 import { agentApi, defaultCompanionSettings, type AgentSettings } from '@/api/agent'
 import type { KnowledgeBase, ModelProfile } from '@/types'
 
-const pageRef = ref<HTMLElement>()
 const route = useRoute()
 const router = useRouter()
 const tabOptions = [

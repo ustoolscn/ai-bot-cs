@@ -1,6 +1,6 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 
-const SPOT_SELECTOR = '.panel, .dash-card, .entity-row, .stat-strip, .login-card, .kb-atlas, .settings-panel, .panel-surface'
+const SPOT_SELECTOR = '.panel, .dash-card, .entity-row, .login-card, .settings-panel'
 
 export function useSpotlight(): void {
   let activeEl: HTMLElement | null = null

@@ -156,12 +156,6 @@ func (a *App) jobReflectUser(ctx context.Context, subjectID, profileID string) e
 		return err
 	}
 
-	// Mirror profile & persona to linked user_profiles rows for backward compatibility.
-	_, _ = tx.Exec(ctx, `UPDATE user_profiles p SET content=$2,persona=COALESCE($3::jsonb,p.persona),updated_at=now()
-		FROM user_identity_links l JOIN conversations c ON c.bot_id=l.bot_id
-		WHERE l.subject_id=$1 AND l.bot_id IS NOT NULL AND p.conversation_id=c.id AND p.platform_user_id=l.identity_value`,
-		subjectID, newProfile, nextPersona)
-
 	for _, id := range res.ArchiveIDs {
 		if validIDs[id] && !pinnedIDs[id] {
 			_, _ = tx.Exec(ctx, "UPDATE user_memories SET status='archived',updated_at=now() WHERE id=$1 AND subject_id=$2 AND NOT pinned", id, subjectID)

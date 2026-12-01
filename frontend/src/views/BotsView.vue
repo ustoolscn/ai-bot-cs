@@ -1,8 +1,6 @@
 <template>
-  <div ref="pageRef" class="content-page">
+  <div class="content-page">
     <section class="holo-hero">
-      <HoloBanner3D variant="bots" class="holo-hero-bg" />
-      <div class="holo-hero-scrim" aria-hidden="true" />
       <div class="holo-hero-content">
         <div class="holo-hero-title-row">
           <span class="holo-badge"><i /><span>BOT MATRIX & PERSONA</span></span>
@@ -118,10 +116,8 @@ import EmptyState from '@/components/EmptyState.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '@/api'
 import StatusBadge from '@/components/StatusBadge.vue'
-import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
 import type { Bot, HumanOperator, SystemOverview } from '@/types'
 import { createEmptyOverview } from '@/utils/overview'
-const pageRef = ref<HTMLElement>()
 const bots = ref<Bot[]>([]); const overview = ref<SystemOverview>(createEmptyOverview()); const loaded = ref(false); const dialogVisible = ref(false); const secret = ref(''); const form = reactive<Partial<Bot>>({})
 const todayMessages = computed(() => overview.value.messages24h === null ? '—' : overview.value.messages24h.toLocaleString())
 const averageSuccessRate = computed(() => overview.value.successRate === null ? '—' : `${overview.value.successRate.toFixed(1)}%`)

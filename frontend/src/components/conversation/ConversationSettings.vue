@@ -68,7 +68,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
-import { botServices, type BotService } from '@/api/support'
+import { botServices, type BotService } from '@/api/services'
 import type { Conversation, KnowledgeBase } from '@/types'
 
 const props = defineProps<{ conversation: Conversation }>()

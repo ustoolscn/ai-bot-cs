@@ -3,7 +3,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import * as THREE from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
@@ -11,10 +11,8 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 
 const props = withDefaults(defineProps<{
-  mode?: 'login' | 'idle' | 'busy'
   interactive?: boolean
 }>(), {
-  mode: 'idle',
   interactive: true,
 })
 
@@ -48,35 +46,6 @@ function onPointerMove(e: PointerEvent) {
   mouseTarget.y = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * 2
 }
 
-function applyModeVisuals() {
-  const isBusy = props.mode === 'busy'
-  const isLogin = props.mode === 'login'
-  if (innerCore) {
-    const mat = innerCore.material as THREE.MeshBasicMaterial
-    mat.color.setHex(isBusy ? 0x00f5d4 : 0x38bdf8)
-  }
-  if (shellMesh) {
-    const mat = shellMesh.material as THREE.MeshBasicMaterial
-    mat.color.setHex(isBusy ? 0xa855f7 : 0x818cf8)
-  }
-  if (particleMat) {
-    particleMat.color.setHex(isBusy ? 0x5eead4 : 0x38bdf8)
-    particleMat.opacity = isBusy ? 0.95 : 0.82
-  }
-  if (lineMat) {
-    lineMat.color.setHex(isBusy ? 0x38bdf8 : 0x6366f1)
-    lineMat.opacity = isBusy ? 0.34 : 0.18
-  }
-  if (bloomPass) {
-    bloomPass.strength = isBusy ? 1.25 : isLogin ? 0.95 : 0.78
-  }
-  if (coreGroup) {
-    coreGroup.position.x = isLogin ? -2.2 : 0
-  }
-}
-
-watch(() => props.mode, applyModeVisuals)
-
 onMounted(() => {
   const host = hostRef.value
   if (!host || typeof window === 'undefined') return
@@ -96,18 +65,19 @@ onMounted(() => {
   host.appendChild(renderer.domElement)
 
   scene = new THREE.Scene()
-  scene.fog = new THREE.FogExp2(0x040814, props.mode === 'login' ? 0.045 : 0.03)
+  scene.fog = new THREE.FogExp2(0x040814, 0.045)
 
   camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 100)
-  camera.position.set(0, 0.2, props.mode === 'login' ? 8.2 : 6.4)
+  camera.position.set(0, 0.2, 8.2)
 
   composer = new EffectComposer(renderer)
   composer.addPass(new RenderPass(scene, camera))
-  bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.9, 0.45, 0.18)
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.95, 0.45, 0.18)
   composer.addPass(bloomPass)
   composer.addPass(new OutputPass())
 
   coreGroup = new THREE.Group()
+  coreGroup.position.x = -2.2
   scene.add(coreGroup)
 
   // 1. 斐波那契球面神经节点
@@ -213,7 +183,7 @@ onMounted(() => {
   }
 
   // 5. 远景深空星尘
-  const dustCount = props.mode === 'login' ? 1100 : 320
+  const dustCount = 1100
   const dustArr = new Float32Array(dustCount * 3)
   for (let i = 0; i < dustCount; i++) {
     dustArr[i * 3] = (Math.random() - 0.5) * 24
@@ -224,7 +194,7 @@ onMounted(() => {
   dustGeo.setAttribute('position', new THREE.BufferAttribute(dustArr, 3))
   const dustMat = track(new THREE.PointsMaterial({
     color: 0x94a3b8,
-    size: props.mode === 'login' ? 0.045 : 0.035,
+    size: 0.045,
     transparent: true,
     opacity: 0.45,
     depthWrite: false,
@@ -232,7 +202,6 @@ onMounted(() => {
   const dustPoints = new THREE.Points(dustGeo, dustMat)
   scene.add(dustPoints)
 
-  applyModeVisuals()
   window.addEventListener('pointermove', onPointerMove, { passive: true })
 
   if (typeof ResizeObserver !== 'undefined') {
@@ -255,27 +224,26 @@ onMounted(() => {
     rafId = window.requestAnimationFrame(animate)
     const dt = clock.getDelta()
     const elapsed = clock.elapsedTime
-    const mul = props.mode === 'busy' ? 2.4 : 1.0
 
     mouseCurrent.x += (mouseTarget.x - mouseCurrent.x) * 0.06
     mouseCurrent.y += (mouseTarget.y - mouseCurrent.y) * 0.06
 
     if (coreGroup) {
-      coreGroup.rotation.y += dt * 0.18 * mul
+      coreGroup.rotation.y += dt * 0.18
       coreGroup.rotation.x = mouseCurrent.y * 0.22
       coreGroup.rotation.z = -mouseCurrent.x * 0.12
     }
     if (innerCore) {
-      innerCore.rotation.y -= dt * 0.55 * mul
-      innerCore.rotation.x += dt * 0.35 * mul
-      const pulse = 1 + Math.sin(elapsed * (props.mode === 'busy' ? 4.5 : 2.0)) * (props.mode === 'busy' ? 0.1 : 0.04)
+      innerCore.rotation.y -= dt * 0.55
+      innerCore.rotation.x += dt * 0.35
+      const pulse = 1 + Math.sin(elapsed * 2.0) * 0.04
       innerCore.scale.setScalar(pulse)
     }
     if (shellMesh) {
-      shellMesh.rotation.y += dt * 0.24 * mul
+      shellMesh.rotation.y += dt * 0.24
     }
     for (const r of rings) {
-      r.group.rotation.z += dt * r.speed * mul
+      r.group.rotation.z += dt * r.speed
     }
     dustPoints.rotation.y += dt * 0.025
     composer?.render()

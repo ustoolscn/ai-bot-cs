@@ -511,15 +511,6 @@ func parsePGVector(raw string) []float64 {
 	return out
 }
 
-func projectVectorsPCA2D(vecs [][]float64) [][2]float64 {
-	coords3 := projectVectorsPCA3D(vecs)
-	out := make([][2]float64, len(coords3))
-	for i, c := range coords3 {
-		out[i] = [2]float64{c[0], c[1]}
-	}
-	return out
-}
-
 func projectVectorsPCA3D(vecs [][]float64) [][3]float64 {
 	n := len(vecs)
 	if n == 0 {
@@ -734,14 +725,6 @@ func normalizeVec(v []float64) bool {
 		v[i] *= inv
 	}
 	return true
-}
-
-func clusterPoints2D(coords [][2]float64, texts []string) ([]int, []knowledgeMapCluster) {
-	coords3 := make([][3]float64, len(coords))
-	for i, c := range coords {
-		coords3[i] = [3]float64{c[0], c[1], 0}
-	}
-	return clusterPoints3D(coords3, texts)
 }
 
 func clusterPoints3D(coords [][3]float64, texts []string) ([]int, []knowledgeMapCluster) {

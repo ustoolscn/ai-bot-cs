@@ -28,7 +28,6 @@ func TestHumanReplyActiveSelection(t *testing.T) {
 		{"expired while queued", "HUMAN_REPLY", 2, &past, true},
 		{"at deadline", "HUMAN_REPLY", 2, &now, true},
 		{"automatic remains passive", "AI_RESPONSE", 6, &past, false},
-		{"ack remains passive", "PROCESSING_ACK", 6, &past, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := humanReplyNeedsActive(outboxJob{EventType: tc.event, ReplyTo: "source", Sequence: tc.seq, Deadline: tc.deadline}, now); got != tc.want {

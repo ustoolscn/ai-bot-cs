@@ -16,15 +16,9 @@ import (
 	"ai-bot/backend/internal/config"
 )
 
-func TestProjectVectorsPCA2DAndCluster(t *testing.T) {
-	if got := projectVectorsPCA2D(nil); len(got) != 0 {
-		t.Fatalf("empty PCA = %v, want empty", got)
-	}
+func TestProjectVectorsPCA3DAndCluster(t *testing.T) {
 	if got := projectVectorsPCA3D(nil); len(got) != 0 {
 		t.Fatalf("empty 3D PCA = %v, want empty", got)
-	}
-	if got := projectVectorsPCA2D([][]float64{{1, 2, 3}}); len(got) != 1 || got[0][0] != 0 || got[0][1] != 0 {
-		t.Fatalf("single point PCA = %v, want [0,0]", got)
 	}
 	if got := projectVectorsPCA3D([][]float64{{1, 2, 3}}); len(got) != 1 || got[0][0] != 0 || got[0][1] != 0 || got[0][2] != 0 {
 		t.Fatalf("single point 3D PCA = %v, want [0,0,0]", got)

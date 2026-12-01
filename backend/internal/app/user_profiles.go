@@ -9,81 +9,7 @@ import (
 	"time"
 
 	"ai-bot/backend/internal/agent"
-	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
 )
-
-func (a *App) userProfile(c *gin.Context) {
-	cid, uid := c.Param("id"), c.Param("user")
-	if parseUUID(cid) != nil {
-		fail(c, 400, "invalid_request", "无效会话")
-		return
-	}
-	var persona json.RawMessage
-	var content string
-	var updated *time.Time
-	var botID, convType string
-	if err := a.db.QueryRow(c, "SELECT bot_id::text,type FROM conversations WHERE id=$1", cid).Scan(&botID, &convType); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			fail(c, 404, "not_found", "会话不存在")
-			return
-		}
-		fail(c, 500, "database_error", "读取会话失败")
-		return
-	}
-	var err error
-	switch c.Request.Method {
-	case "GET":
-		err = a.db.QueryRow(c, `SELECT coalesce(p.content,''),p.updated_at,p.persona FROM conversations c LEFT JOIN user_profiles p ON p.conversation_id=c.id AND p.platform_user_id=$2 WHERE c.id=$1`, cid, uid).Scan(&content, &updated, &persona)
-		if err == nil {
-			if subjID, e := a.resolveSubject(c, botID, cid, convType, uid, "", ""); e == nil && subjID != "" {
-				var sContent string
-				var sUpdated *time.Time
-				var sPersona json.RawMessage
-				if a.db.QueryRow(c, "SELECT profile_content,updated_at,persona FROM memory_subjects WHERE id=$1", subjID).Scan(&sContent, &sUpdated, &sPersona) == nil {
-					if sContent != "" || content == "" {
-						content = sContent
-					}
-					if len(sPersona) > 0 {
-						persona = sPersona
-					}
-					if sUpdated != nil {
-						updated = sUpdated
-					}
-				}
-			}
-		}
-	case "PUT":
-		var in struct{ Content *string }
-		if c.ShouldBindJSON(&in) != nil || in.Content == nil || privateMemory(*in.Content) || agent.EstimateTokens(*in.Content) > 2000 {
-			fail(c, 400, "invalid_profile", "档案须在约 2000 token 以内，且不得含敏感信息")
-			return
-		}
-		content = strings.TrimSpace(*in.Content)
-		err = a.db.QueryRow(c, `INSERT INTO user_profiles(conversation_id,platform_user_id,content) SELECT id,$2,$3 FROM conversations WHERE id=$1 ON CONFLICT(conversation_id,platform_user_id) DO UPDATE SET content=excluded.content,updated_at=now() RETURNING updated_at,persona`, cid, uid, content).Scan(&updated, &persona)
-		if err == nil {
-			if subjID, e := a.resolveSubject(c, botID, cid, convType, uid, "", ""); e == nil && subjID != "" {
-				_, _ = a.db.Exec(c, "UPDATE memory_subjects SET profile_content=$2,updated_at=now() WHERE id=$1", subjID, content)
-			}
-		}
-	case "DELETE":
-		_, err = a.db.Exec(c, "DELETE FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2", cid, uid)
-		if err == nil {
-			if subjID, e := a.resolveSubject(c, botID, cid, convType, uid, "", ""); e == nil && subjID != "" {
-				_, _ = a.db.Exec(c, "UPDATE memory_subjects SET profile_content='',persona=NULL,updated_at=now() WHERE id=$1", subjID)
-			}
-		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		fail(c, 404, "not_found", "会话不存在")
-		return
-	}
-	if err != nil {
-		fail(c, 500, "database_error", "读写档案失败")
-		return
-	}
-	ok(c, gin.H{"persona": persona, "conversationId": cid, "userId": uid, "content": content, "updatedAt": updated})
-}
 
 func (a *App) applyExtractedMemory(ctx context.Context, ev evaluation, previous, existing, cid, uid, name, bot, mid string, at time.Time, s agent.Settings) error {
 	var known []struct{ ID, Content string }
@@ -137,26 +63,21 @@ func (a *App) applyExtractedMemory(ctx context.Context, ev evaluation, previous,
 	if excluded {
 		return nil
 	}
-	if ev.Profile != nil && *ev.Profile != previous && !privateMemory(*ev.Profile) {
+	if subjectID != "" && ev.Profile != nil && *ev.Profile != previous && !privateMemory(*ev.Profile) {
 		profile := []rune(*ev.Profile)
 		limit := sort.Search(len(profile), func(i int) bool { return agent.EstimateTokens(string(profile[:i+1])) > 2000 })
 		profile = profile[:limit]
-		tag, err := tx.Exec(ctx, `INSERT INTO user_profiles(conversation_id,platform_user_id,display_name,content)
- SELECT $1,$2,$3,$4 WHERE $5::text='' OR EXISTS(SELECT FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2)
- ON CONFLICT(conversation_id,platform_user_id) DO UPDATE SET content=excluded.content,display_name=excluded.display_name,updated_at=now() WHERE user_profiles.content=$5`, cid, uid, name, string(profile), previous)
+		tag, err := tx.Exec(ctx, "UPDATE memory_subjects SET profile_content=$2,updated_at=now() WHERE id=$1 AND profile_content=$3", subjectID, string(profile), previous)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
 			return errors.New("用户档案已更新，重新提取")
 		}
-		if subjectID != "" {
-			_, _ = tx.Exec(ctx, "UPDATE memory_subjects SET profile_content=$2,updated_at=now() WHERE id=$1", subjectID, string(profile))
-		}
 	}
-	if !personaApplied && len(ev.Persona) > 0 {
+	if subjectID != "" && !personaApplied && len(ev.Persona) > 0 {
 		var old map[string]any
-		err = tx.QueryRow(ctx, `SELECT (SELECT persona FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2)`, cid, uid).Scan(&old)
+		err = tx.QueryRow(ctx, "SELECT persona FROM memory_subjects WHERE id=$1", subjectID).Scan(&old)
 		if err != nil {
 			return err
 		}
@@ -164,12 +85,8 @@ func (a *App) applyExtractedMemory(ctx context.Context, ev evaluation, previous,
 			if _, err = tx.Exec(ctx, "UPDATE messages SET persona_applied=true WHERE id=$1", mid); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO user_profiles(conversation_id,platform_user_id,display_name,persona) VALUES($1,$2,$3,$4) ON CONFLICT(conversation_id,platform_user_id) DO UPDATE SET persona=excluded.persona,updated_at=now()`, cid, uid, name, next)
-			if err != nil {
+			if _, err = tx.Exec(ctx, "UPDATE memory_subjects SET persona=$2,updated_at=now() WHERE id=$1", subjectID, next); err != nil {
 				return err
-			}
-			if subjectID != "" {
-				_, _ = tx.Exec(ctx, "UPDATE memory_subjects SET persona=$2,updated_at=now() WHERE id=$1", subjectID, next)
 			}
 		}
 	}
@@ -242,7 +159,7 @@ func (a *App) applyExtractedMemory(ctx context.Context, ev evaluation, previous,
 	return tx.Commit(ctx)
 }
 
-func (a *App) advanceSubjectRelationship(ctx context.Context, subjectID, convID, botID, profileID string, eventAt time.Time, ev evaluation, perception TurnPerception, s agent.Settings) {
+func (a *App) advanceSubjectRelationship(ctx context.Context, subjectID, botID, profileID string, eventAt time.Time, ev evaluation, perception TurnPerception, s agent.Settings) {
 	if subjectID == "" {
 		return
 	}

@@ -164,7 +164,6 @@ func (a *App) loadConversationImageContext(
 			  AND (cur.id IS NULL OR (m.event_at,m.created_at,m.id)<(cur.event_at,cur.created_at,cur.id))
 			  AND (m.direction='inbound' OR m.status='sent')
 			  AND m.event_at >= $3 AND m.event_at <= $4
-			  AND m.event_type NOT IN ('PROCESSING_ACK')
 			  AND m.parts @> '[{"type":"image"}]'::jsonb
 			ORDER BY m.event_at DESC,m.created_at DESC,m.id DESC
 			LIMIT 80`, conversationID, nullString(currentMessageID), cutoff, eventAt)

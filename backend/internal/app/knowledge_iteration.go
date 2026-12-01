@@ -329,34 +329,17 @@ func overwriteEntry(ctx context.Context, tx pgx.Tx, entryID, kbID, question stri
 	updateMaterials := false
 	var meta []byte
 	var data [][]byte
-	updateLegacyImage := false
-	var imgMime any
-	var imgData []byte
-	if img != nil {
-		if img.plan != nil {
-			oldMats, e := loadMaterials(ctx, tx, "knowledge_entries", entryID, true)
-			if e != nil {
-				return "", false, e
-			}
-			items, e := img.plan.resolve(oldMats)
-			if e != nil {
-				return "", false, e
-			}
-			meta, data = materialColumns(items)
-			updateMaterials = true
-			if len(items) == 0 {
-				updateLegacyImage = true
-			}
-		} else if img.data != nil {
-			items, e := uploadedPlan([]material{{Kind: "image", MIME: img.mime, Filename: "image" + imageExtension(img.mime), Size: len(img.data), Data: img.data}}).resolve(nil)
-			if e == nil && len(items) > 0 {
-				meta, data = materialColumns(items)
-				updateMaterials = true
-			}
-			updateLegacyImage = true
-			imgMime = nullString(img.mime)
-			imgData = img.data
+	if img != nil && img.plan != nil {
+		oldMats, e := loadMaterials(ctx, tx, "knowledge_entries", entryID, true)
+		if e != nil {
+			return "", false, e
 		}
+		items, e := img.plan.resolve(oldMats)
+		if e != nil {
+			return "", false, e
+		}
+		meta, data = materialColumns(items)
+		updateMaterials = true
 	}
 
 	if updateMaterials {
@@ -365,12 +348,10 @@ func overwriteEntry(ctx context.Context, tx pgx.Tx, entryID, kbID, question stri
 			status='published',version=version+1,index_status='pending',index_error='',
 			helpful_count=0,unhelpful_count=0,revision_history=$6::jsonb,
 			material_meta=$7,material_data=$8,
-			image_mime=CASE WHEN $9 THEN $10 ELSE image_mime END,
-			image_data=CASE WHEN $9 THEN $11 ELSE image_data END,
 			updated_at=now()
-			WHERE id=$12`,
+			WHERE id=$9`,
 			question, string(aj), answer, firstNonEmpty(source, oldSrc), string(mergedRefs),
-			string(hj), meta, data, updateLegacyImage, imgMime, imgData, entryID)
+			string(hj), meta, data, entryID)
 	} else {
 		_, err = tx.Exec(ctx, `UPDATE knowledge_entries SET
 			question=$1,aliases=$2::jsonb,answer=$3,source=$4,source_refs=$5::jsonb,

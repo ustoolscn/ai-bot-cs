@@ -474,11 +474,12 @@ func restoreRecords(c *gin.Context, tx pgx.Tx, kb string, m *knowledgeArchive, m
 				if err != nil {
 					return err
 				}
-				img, err := decodeReplyImage(data)
-				if err != nil {
-					return err
+				item, err := validateMaterial("演示.png", data)
+				if err != nil || item.Kind != "image" {
+					return errors.New("invalid legacy archive image")
 				}
-				if _, err = tx.Exec(c, "UPDATE "+t.table+" SET image_mime=$1,image_data=$2 WHERE id=$3", img.mime, img.data, local); err != nil {
+				metadata, blobs := materialColumns([]material{item})
+				if _, err = tx.Exec(c, "UPDATE "+t.table+" SET material_meta=$1,material_data=$2 WHERE id=$3", metadata, blobs, local); err != nil {
 					return err
 				}
 				restoredImages++

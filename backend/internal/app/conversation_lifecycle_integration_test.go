@@ -100,6 +100,7 @@ func TestConversationLifecycle(t *testing.T) {
 	// Replay an upgrade with a delayed old message, then run the migrations twice.
 	exec("DROP VIEW schedule_recipients; ALTER TABLE conversations DROP COLUMN bot_removed,DROP COLUMN membership_event_at")
 	exec("UPDATE webhook_events SET created_at=now() WHERE event_type='GROUP_MESSAGE_CREATE'")
+	exec("DELETE FROM schema_migrations WHERE name='032_group_membership.sql'")
 	check(db.Migrate(ctx, pool))
 	listed(false)
 	event("GROUP_ADD_ROBOT", 7)

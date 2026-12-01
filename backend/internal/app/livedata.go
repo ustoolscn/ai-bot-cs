@@ -201,12 +201,11 @@ func (a *App) ackAlerts(c *gin.Context) {
 
 func (a *App) liveRequestSettings(c *gin.Context) (agent.Settings, bool) {
 	s := a.agentSettings(c)
-	if id := c.Param("item"); id != "" {
-		var raw []byte
-		if err := a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1 AND id=$2", c.Param("id"), id).Scan(&raw); err != nil || json.Unmarshal(raw, &s) != nil {
-			fail(c, 404, "not_found", "客服不存在")
-			return s, false
-		}
+	id := c.Param("item")
+	var raw []byte
+	if id == "" || a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1 AND id=$2", c.Param("id"), id).Scan(&raw) != nil || json.Unmarshal(raw, &s) != nil {
+		fail(c, 404, "not_found", "客服不存在")
+		return s, false
 	}
 	s.Normalize()
 	return s, true

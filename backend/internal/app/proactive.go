@@ -128,10 +128,9 @@ func (a *App) jobProactiveSend(ctx context.Context, triggerID string) error {
 	}
 
 	var recent []string
-	rRows, _ := a.db.Query(ctx, `SELECT direction,COALESCE(NULLIF(sender_name,''),'用户'),display_mentions(m,m.content) FROM messages m
-		WHERE m.conversation_id=$1 AND NOT m.context_excluded AND m.event_type<>'PROCESSING_ACK' AND m.content<>''
-		ORDER BY m.event_at DESC LIMIT 8`, convID)
-	if rRows != nil {
+	if rRows, qErr := a.db.Query(ctx, `SELECT direction,COALESCE(NULLIF(sender_name,''),'用户'),display_mentions(m,m.content) FROM messages m
+		WHERE m.conversation_id=$1 AND NOT m.context_excluded AND m.content<>''
+		ORDER BY m.event_at DESC LIMIT 8`, convID); qErr == nil {
 		for rRows.Next() {
 			var dir, name, txt string
 			if rRows.Scan(&dir, &name, &txt) == nil {

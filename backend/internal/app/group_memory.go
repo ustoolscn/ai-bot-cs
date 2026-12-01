@@ -29,7 +29,7 @@ func (a *App) queueDueGroupDigests(ctx context.Context) error {
 		WHERE c.type='group' AND c.enabled AND NOT c.bot_removed AND b.enabled
 		AND (c.last_group_digest_at IS NULL OR c.last_group_digest_at < now()-interval '2 hours')
 		AND (SELECT count(*) FROM messages m WHERE m.conversation_id=c.id AND NOT m.context_excluded
-			AND m.event_type<>'PROCESSING_ACK' AND m.content<>''
+			AND m.content<>''
 			AND m.event_at > COALESCE(c.group_digest_cursor, c.last_group_digest_at, 'epoch')) >= 15
 		LIMIT 10`)
 	if err != nil {
@@ -71,7 +71,7 @@ func (a *App) jobGroupDigest(ctx context.Context, conversationID string) error {
 	}
 	rows, err := a.db.Query(ctx, `SELECT m.direction,COALESCE(NULLIF(m.sender_name,''),m.sender_id,'群友'),display_mentions(m,m.content),m.event_at
 		FROM messages m WHERE m.conversation_id=$1 AND m.event_at>$2 AND NOT m.context_excluded
-		AND m.event_type<>'PROCESSING_ACK' AND m.content<>''
+		AND m.content<>''
 		ORDER BY m.event_at DESC LIMIT 60`, conversationID, since)
 	if err != nil {
 		return err

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { THEME_STORAGE_KEY, applyTheme, initTheme, theme, toggleTheme } from './theme'
+import { initTheme } from './theme'
 
 describe('theme engine', () => {
   beforeEach(() => {
@@ -9,23 +9,17 @@ describe('theme engine', () => {
   })
 
   it('locks to dark sci-fi theme when localStorage is empty', () => {
-    const mode = initTheme()
-    expect(mode).toBe('dark')
-    expect(theme.value).toBe('dark')
+    expect(initTheme()).toBe('dark')
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+    expect(window.localStorage.getItem('ai-bot-theme')).toBe('dark')
   })
 
   it('overrides legacy light storage and enforces dark sci-fi mode', () => {
-    window.localStorage.setItem(THEME_STORAGE_KEY, 'light')
+    window.localStorage.setItem('ai-bot-theme', 'light')
     expect(initTheme()).toBe('dark')
-    expect(theme.value).toBe('dark')
     expect(document.documentElement.dataset.theme).toBe('dark')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
-    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
-
-    expect(toggleTheme()).toBe('dark')
-    expect(applyTheme('dark')).toBe('dark')
+    expect(window.localStorage.getItem('ai-bot-theme')).toBe('dark')
   })
 })

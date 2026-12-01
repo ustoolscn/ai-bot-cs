@@ -274,15 +274,9 @@ func (a *App) jobEvaluate(ctx context.Context, payload map[string]any) error {
 	}
 	fmt.Fprintf(&b, "（本轮）用户：%s\n（本轮）回复：%s", agent.TruncateRunes(question, 800), agent.TruncateRunes(answer, 1200))
 	var previousProfile, existing string
-	if s.MemoryEnabled && senderID != "" {
-		if subjectID != "" {
-			if err = a.db.QueryRow(ctx, `SELECT coalesce((SELECT profile_content FROM memory_subjects WHERE id=$1),''),coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'kind',kind,'content',content,'resolved',resolved_at IS NOT NULL,'eventAt',coalesce(event_at,created_at))) FROM (SELECT id,kind,content,resolved_at,event_at,created_at FROM user_memories WHERE subject_id=$1 AND status='active' ORDER BY pinned DESC, updated_at DESC LIMIT 30) sub),'[]')::text`, subjectID).Scan(&previousProfile, &existing); err != nil {
-				return err
-			}
-		} else {
-			if err = a.db.QueryRow(ctx, `SELECT coalesce((SELECT content FROM user_profiles WHERE conversation_id=$1 AND platform_user_id=$2),''),coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'content',content,'eventAt',coalesce(event_at,created_at))) FROM user_memories WHERE conversation_id=$1 AND platform_user_id=$2 AND status='active'),'[]')::text`, convID, senderID).Scan(&previousProfile, &existing); err != nil {
-				return err
-			}
+	if s.MemoryEnabled && senderID != "" && subjectID != "" {
+		if err = a.db.QueryRow(ctx, `SELECT coalesce((SELECT profile_content FROM memory_subjects WHERE id=$1),''),coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'kind',kind,'content',content,'resolved',resolved_at IS NOT NULL,'eventAt',coalesce(event_at,created_at))) FROM (SELECT id,kind,content,resolved_at,event_at,created_at FROM user_memories WHERE subject_id=$1 AND status='active' ORDER BY pinned DESC, updated_at DESC LIMIT 30) sub),'[]')::text`, subjectID).Scan(&previousProfile, &existing); err != nil {
+			return err
 		}
 		fmt.Fprintf(&b, "\n本轮时间：%s\n已有用户记忆：%s", eventAt.Format(time.RFC3339), existing)
 	}
@@ -308,7 +302,7 @@ func (a *App) jobEvaluate(ctx context.Context, payload map[string]any) error {
 			return err
 		}
 		if subjectID != "" {
-			a.advanceSubjectRelationship(ctx, subjectID, convID, botID, profileID, eventAt, ev, perception, s)
+			a.advanceSubjectRelationship(ctx, subjectID, botID, profileID, eventAt, ev, perception, s)
 			a.applyTurnEmotionAndMood(ctx, subjectID, botMoodScope(convID, botID), perception, time.Now())
 			if s.Companion.Enabled && s.Companion.ProactiveEnabled && ev.ProactiveCandidate != nil && strings.TrimSpace(ev.ProactiveCandidate.Topic) != "" {
 				a.scheduleProactiveCandidate(ctx, subjectID, botID, convID, ev.ProactiveCandidate.Kind, ev.ProactiveCandidate.Topic, ev.ProactiveCandidate.DelayHours)
@@ -401,7 +395,7 @@ func (a *App) jobSummarize(ctx context.Context, conversationID, scope, until, pr
 		return nil
 	}
 	rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,m.sender_name,display_mentions(m,m.content),COALESCE(m.reply_to_message_id,''),COALESCE(m.platform_message_id,'') FROM messages m
-		WHERE m.conversation_id=$1 AND m.event_at>$2 AND m.event_at<$3 AND m.content<>'' AND m.context_excluded=false AND m.event_type<>'PROCESSING_ACK' ORDER BY m.event_at LIMIT 300`, conversationID, coveredUntil, untilAt)
+		WHERE m.conversation_id=$1 AND m.event_at>$2 AND m.event_at<$3 AND m.content<>'' AND m.context_excluded=false ORDER BY m.event_at LIMIT 300`, conversationID, coveredUntil, untilAt)
 	if err != nil {
 		return err
 	}
@@ -533,7 +527,7 @@ func (a *App) mineStaffAnswer(ctx context.Context, messageID string, forced bool
 	if !hasImage && len([]rune(strings.TrimSpace(content))) < 6 {
 		return nil
 	}
-	rows, err := a.db.Query(ctx, `SELECT direction,sender_name,content,event_type FROM messages WHERE conversation_id=$1 AND (event_at,created_at,id)<(SELECT event_at,created_at,id FROM messages WHERE id=$3) AND event_at>$2::timestamptz-interval '2 hours' AND content<>'' AND NOT context_excluded AND event_type<>'PROCESSING_ACK' ORDER BY event_at DESC LIMIT 15`, convID, eventAt, turns[0].id)
+	rows, err := a.db.Query(ctx, `SELECT direction,sender_name,content,event_type FROM messages WHERE conversation_id=$1 AND (event_at,created_at,id)<(SELECT event_at,created_at,id FROM messages WHERE id=$3) AND event_at>$2::timestamptz-interval '2 hours' AND content<>'' AND NOT context_excluded ORDER BY event_at DESC LIMIT 15`, convID, eventAt, turns[0].id)
 	if err != nil {
 		return err
 	}
@@ -686,7 +680,7 @@ func (a *App) jobIndexEntry(ctx context.Context, entryID string) error {
 		_, err = tx.Exec(ctx, "INSERT INTO knowledge_chunks(knowledge_base_id,entry_id,chunk_index,content,embedding,metadata) VALUES($1,$2,0,$3,$4::vector,$5::jsonb)", kbID, entryID, text, vectorLiteral(v[0]), jsonString(map[string]any{"type": "faq"}))
 	}
 	if err == nil {
-		_, err = tx.Exec(ctx, `INSERT INTO knowledge_chunk_images(chunk_id,mime_type,data) SELECT c.id,e.image_mime,e.image_data FROM knowledge_entries e JOIN knowledge_chunks c ON c.entry_id=e.id WHERE e.id=$1 AND e.image_data IS NOT NULL`, entryID)
+		_, err = tx.Exec(ctx, `INSERT INTO knowledge_chunk_images(chunk_id,mime_type,data) SELECT c.id,e.material_meta->0->>'mime',e.material_data[1] FROM knowledge_entries e JOIN knowledge_chunks c ON c.entry_id=e.id WHERE e.id=$1 AND e.material_meta->0->>'kind'='image' AND array_length(e.material_data,1)>=1`, entryID)
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, "UPDATE knowledge_entries SET index_status='ready',index_error='' WHERE id=$1", entryID)

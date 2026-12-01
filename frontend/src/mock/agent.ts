@@ -1,6 +1,5 @@
 // 开发模式下后端不可用时的示例数据，仅用于本地预览界面。
-import { defaultCompanionSettings, type AgentSettings, type BuiltinTool, type Candidate, type CustomTool, type Entry, type EvalCase, type EvalRun, type Feedback, type Gap, type GroupMemoryItem, type Handoff, type LearningStats, type LiveData, type Memory, type MessageAgentDetail, type ProactiveTrigger, type Skill, type SubjectSummary } from '@/api/agent'
-import { mockProfile } from './data'
+import { defaultCompanionSettings, type AgentSettings, type BuiltinTool, type Candidate, type CustomTool, type Entry, type EvalCase, type EvalRun, type Feedback, type Gap, type GroupMemoryItem, type Handoff, type LearningStats, type LiveData, type MessageAgentDetail, type ProactiveTrigger, type Skill, type SubjectSummary } from '@/api/agent'
 
 const now = Date.now()
 const ago = (minutes: number) => new Date(now - minutes * 60000).toISOString()
@@ -17,7 +16,6 @@ export const mockAgentSettings: AgentSettings = {
   sanitizeMarkdown: true,
   maxOutputTokens: 0,
   historyTokenBudget: 4000,
-  groupThreadMode: true,
   rewriteQuery: true,
   summaryEnabled: true,
   memoryEnabled: true,
@@ -81,9 +79,6 @@ export const mockFeedback: Feedback[] = [
   { id: 'f1', source: 'admin', rating: 'too_long', comment: '太啰嗦', correctedAnswer: '', createdAt: ago(200), answer: '您好，关于这个问题……', question: '怎么改密码', conversationName: '产品运营交流群', read: false },
   { id: 'f2', source: 'user_implicit', rating: 'wrong', comment: '', correctedAnswer: '在 设置 → 账号安全 中修改。', createdAt: ago(900), answer: '请联系管理员。', question: '密码忘了怎么办', conversationName: '售后服务群', read: true },
 ]
-export const mockMemories: Memory[] = [
-  { id: 'm1', botId: 'bot-qq-service', botName: '客服小Q', userId: 'u1', displayName: '林晓', kind: 'profile', content: '使用 vip 分组，主要调用 Claude', hasEmbedding: true, confidence: 0.9, pinned: false, source: 'auto', updatedAt: ago(100) },
-]
 export const mockHandoffs: Handoff[] = [
   { id: 'h1', conversationName: '售后服务群', conversationType: 'group', userId: 'u2', displayName: '周周', messageId: 'msg-2', messageContent: '我充值了 200 还没到账，急用', reason: '用户要求人工', status: 'open', createdAt: ago(6), recent: [
     { id: 'r1', direction: 'inbound', senderName: '周周', content: '我充值了 200 还没到账', eventType: 'MESSAGE', eventAt: ago(9) },
@@ -129,8 +124,36 @@ export const mockSubjects: SubjectSummary[] = [
     id: 'subj-zhouzhou',
     displayName: '周周',
     nicknames: ['老周'],
-    profileContent: mockProfile.content,
-    persona: mockProfile.persona,
+    profileContent: '独立开发者，用 Python 接入接口，关心到账速度和稳定性。',
+    persona: {
+      summary: '着急上线的独立开发者，说话直接，技术熟练，最在意稳定和到账速度',
+      observedTurns: 14,
+      updatedAt: ago(30),
+      bigFive: {
+        openness: { score: 72, confidence: 0.6, evidence: '主动问新出的绘图模型怎么用' },
+        conscientiousness: { score: 64, confidence: 0.5, evidence: '每次都附上订单号和截图' },
+        extraversion: { score: 48, confidence: 0.3, evidence: '只在遇到问题时发言' },
+        agreeableness: { score: 58, confidence: 0.5, evidence: '得到答复后会说谢谢' },
+        stability: { score: 35, confidence: 0.7, evidence: '到账慢时连发三条催促' },
+      },
+      communication: {
+        verbosity: { score: 22, confidence: 0.8, evidence: '消息大多不超过 20 个字' },
+        formality: { score: 30, confidence: 0.6, evidence: '常用口语和缩写' },
+        directness: { score: 84, confidence: 0.8, evidence: '开门见山直接说要人工' },
+        patience: { score: 26, confidence: 0.7, evidence: '五分钟没回复就再次催促' },
+        emotion: { score: 55, confidence: 0.4 },
+        humor: null,
+        decision: { score: 70, confidence: 0.5, evidence: '会要求给出具体到账时间' },
+      },
+      expertise: { score: 76, confidence: 0.7, evidence: '能看懂接口报错并贴出请求参数', domains: ['API 接入', 'Python'] },
+      relationship: { satisfaction: { score: 42, confidence: 0.6, evidence: '两次反馈到账慢' }, trust: { score: 61, confidence: 0.5 }, mood: '着急', trend: 'down' },
+      roles: ['独立开发者', '付费用户'],
+      interests: ['绘图模型', '高并发通道'],
+      habits: ['晚上 9 点后活跃', '喜欢发截图'],
+      needs: ['充值尽快到账', '稳定的高并发通道'],
+      avoid: ['不要发长篇大论', '不要让他反复等待'],
+      tips: ['先给结论再给步骤', '主动告知预计时间'],
+    },
     familiarity: 64,
     affinity: 72,
     trust: 68,

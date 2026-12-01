@@ -54,6 +54,8 @@ func TestManualSnapshotMigration(t *testing.T) {
 	raw, _ := json.Marshal(newapi.Snapshot{SystemName: "old", FetchedAt: time.Now().Add(-25 * time.Hour)})
 	_, err = pool.Exec(ctx, `INSERT INTO live_data_snapshots(source,data,fetched_at) VALUES($1,$2,now()-interval '25 hours')`, "newapi:"+hashText(site.URL+"|||kb"), raw)
 	check(err)
+	_, err = pool.Exec(ctx, "DELETE FROM schema_migrations WHERE name='028_manual_live_data.sql'")
+	check(err)
 	for range 2 {
 		check(db.Migrate(ctx, pool))
 	}

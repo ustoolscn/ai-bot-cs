@@ -1,12 +1,6 @@
-import { ref } from 'vue'
+const THEME_STORAGE_KEY = 'ai-bot-theme'
 
-export type ThemeMode = 'dark'
-
-export const THEME_STORAGE_KEY = 'ai-bot-theme'
-export const theme = ref<ThemeMode>('dark')
-
-export function applyTheme(_mode: string = 'dark'): ThemeMode {
-  theme.value = 'dark'
+export function initTheme(): 'dark' {
   if (typeof document !== 'undefined') {
     const root = document.documentElement
     root.dataset.theme = 'dark'
@@ -21,12 +15,4 @@ export function applyTheme(_mode: string = 'dark'): ThemeMode {
     // 忽略存储写入异常
   }
   return 'dark'
-}
-
-export function initTheme(): ThemeMode {
-  return applyTheme('dark')
-}
-
-export function toggleTheme(): ThemeMode {
-  return applyTheme('dark')
 }

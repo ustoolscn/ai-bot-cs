@@ -247,7 +247,7 @@ const cacheRatio = computed(() => {
 const cacheRate = computed(() => selected.value?.cacheHitRate != null || selected.value?.inputTokens ? (cacheRatio.value * 100).toFixed(1) + '%' : '—')
 function formatCost(value: number) { return value >= 0.01 ? value.toFixed(4) : value.toPrecision(2) }
 async function copy(text: string) { try { await navigator.clipboard.writeText(text); ElMessage.success('已复制记录 ID') } catch { ElMessage.error('复制失败') } }
-useAdminEvents(['messages','message_retractions','agent_runs','model_calls','tool_calls','outbox_tasks','inbox_tasks','message_stages','group_reviews','blocked_users'], async () => {
+useAdminEvents(['messages','agent_runs','model_calls','tool_calls','outbox_tasks','inbox_tasks','message_stages','group_reviews','blocked_users'], async () => {
   const id = selected.value?.id
   if (!props.modelValue || !id) return
   const detail = await api.messages.detail(id)
