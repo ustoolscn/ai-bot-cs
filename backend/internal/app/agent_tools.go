@@ -51,6 +51,8 @@ type turnRuntime struct {
 	screenshot        *domain.ContentPart
 	statusImage       *domain.ContentPart
 	publishedURL      string
+	imageCatalog      map[string]imageAssetRef
+	imageOrder        []string
 }
 
 type builtinTool struct {
@@ -61,7 +63,39 @@ type builtinTool struct {
 }
 
 var builtinTools = []builtinTool{
-	{spec: domain.ToolSpec{Name: "generate_image", Description: "根据用户的画面描述生成一张新图片，直接作为 QQ 图片回复发送。", Parameters: objSchema(map[string]any{"prompt": strProp("要生成的画面、风格及文字要求")}, "prompt")}, allowCasual: true},
+	{spec: domain.ToolSpec{
+		Name:        "generate_image",
+		Description: "根据描述生成新图片，或基于上下文中 24 小时内的历史/当前图片进行图生图、多图合成与局部蒙版（mask）重绘，结果直接作为 QQ 图片回复发送。纯文生图只传 prompt；基于已有图片改图/合成时通过 reference_images 传入上下文图片编号（如 [\"img_1\"]）；局部编辑可传 mask_image（蒙版图编号）或 mask_regions（归一化坐标区域，系统会自动合成透明 PNG 蒙版传给生图接口的 mask 参数）。",
+		Parameters: objSchema(map[string]any{
+			"prompt": strProp("要生成或编辑的画面、风格、构图及具体修改要求"),
+			"reference_images": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"maxItems":    maxReferenceEditImages,
+				"description": "可选。图生图/改图/合成时引用的图片编号列表（如 [\"img_1\"] 或 [\"img_1\", \"img_2\"]，最多 4 张），对应上下文中标注的 [图片 img_N]；也可传公网 HTTPS 图片地址。",
+			},
+			"mask_image": strProp("可选。局部重绘的蒙版图片编号（如 \"img_2\"）或 HTTPS 图片地址。透明区域表示需要重绘的区域；若传入不透明黑白图则白色区域视为重绘区域。需配合 reference_images 使用。"),
+			"mask_regions": map[string]any{
+				"type":        "array",
+				"description": "可选。无现成蒙版图时，用归一化坐标（0~1）指定要重绘的局部区域，系统将按主参考图尺寸自动生成带透明通道的 PNG 蒙版并作为 mask 参数提交。",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"shape":  map[string]any{"type": "string", "enum": []string{"rect", "ellipse"}, "description": "区域形状：rect（矩形，默认）或 ellipse（椭圆）"},
+						"x":      map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "左上角 X 坐标比例（0~1）"},
+						"y":      map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "左上角 Y 坐标比例（0~1）"},
+						"width":  map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "区域宽度比例（0~1）"},
+						"height": map[string]any{"type": "number", "minimum": 0, "maximum": 1, "description": "区域高度比例（0~1）"},
+					},
+					"required": []string{"x", "y", "width", "height"},
+				},
+			},
+			"mask_invert": map[string]any{"type": "boolean", "description": "可选，默认 false。为 true 时反转 mask_regions（保留区域内画面，重绘区域外，适合保主体换背景）。"},
+			"size":        strProp("可选。输出尺寸，如 1024x1024、1024x1536、1536x1024、auto。"),
+			"quality":     map[string]any{"type": "string", "enum": []string{"low", "medium", "high", "auto"}, "description": "可选。画质档位。"},
+			"background":  map[string]any{"type": "string", "enum": []string{"transparent", "opaque", "auto"}, "description": "可选。背景透明/不透明设置。"},
+		}, "prompt"),
+	}, allowCasual: true},
 	{spec: domain.ToolSpec{Name: "quote_previous_reply", Description: "当用户要求引用机器人此前的答复时，用上一条答复中的原文片段定位本会话内的回复，为即将发送的答复附上 QQ 原生引用。请核对返回的原文。", Parameters: objSchema(map[string]any{"excerpt": strProp("目标回复中连续出现的原文片段")}, "excerpt")}},
 	{spec: domain.ToolSpec{Name: "publish_html_page", Description: "内容较多或一两句难以解释时主动发布静态 HTML 网页，向用户发送返回的临时链接。只写可公开的信息。", Parameters: objSchema(map[string]any{"html": strProp("静态 HTML 正文及内联样式")}, "html")}},
 	{spec: domain.ToolSpec{Name: "render_html_image", Description: "把你编写的静态 HTML/CSS 排版成 PNG，直接作为本次 QQ 回复发送。可主动用图片强调信息、展示对比或表格。长内容优先发布网页。可用静态 SVG 和本地渐变绘制插画。使用内联样式或 style，按 1000px 宽排版，不使用脚本和外部资源。", Parameters: objSchema(map[string]any{"html": strProp("完整 HTML 网页或片段")}, "html")}},
@@ -116,6 +150,9 @@ type httpToolConfig struct {
 var toolNamePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
 
 func (a *App) loadCustomTools(ctx context.Context, onlyEnabled bool) ([]customTool, error) {
+	if a.db == nil {
+		return nil, nil
+	}
 	q := "SELECT id::text,name,description,config_enc,parameters FROM tool_definitions WHERE kind='http'"
 	if onlyEnabled {
 		q += " AND enabled"
@@ -247,10 +284,14 @@ func (a *App) executeTool(ctx context.Context, rt *turnRuntime, call domain.Tool
 		rt.publishedURL = base + "/p/" + id
 		return jsonString(map[string]any{"url": rt.publishedURL, "expiresInHours": 168}), nil
 	case "generate_image":
+		opts, err := a.parseGenerateImageToolArgs(ctx, rt, args)
+		if err != nil {
+			return "", err
+		}
 		if rt.dryRun {
 			return `{"preview":true}`, nil
 		}
-		part, err := a.generateLimitedImage(ctx, rt.conversationID, rt.senderID, rt.settings.ImageProfileID, str("prompt"))
+		part, err := a.generateLimitedImageWithOptions(ctx, rt.conversationID, rt.senderID, rt.settings.ImageProfileID, opts)
 		if err != nil {
 			return "", err
 		}
@@ -517,4 +558,180 @@ func statusPageTool(rt *turnRuntime, name string) bool {
 	default:
 		return rt.settings.LiveData.Enabled && rt.settings.LiveData.BaseURL != ""
 	}
+}
+
+func (a *App) parseGenerateImageToolArgs(ctx context.Context, rt *turnRuntime, args map[string]any) (imageGenOptions, error) {
+	str := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
+	opts := imageGenOptions{
+		Prompt:        str("prompt"),
+		Size:          str("size"),
+		Quality:       str("quality"),
+		Background:    str("background"),
+		InputFidelity: str("input_fidelity"),
+	}
+	if opts.Prompt == "" {
+		return opts, fmt.Errorf("请提供生图描述 prompt")
+	}
+	if b, ok := args["mask_invert"].(bool); ok {
+		opts.MaskInvert = b
+	}
+
+	var refs []string
+	appendRefs := func(raw any) {
+		switch v := raw.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				refs = append(refs, s)
+			}
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					refs = append(refs, strings.TrimSpace(s))
+				}
+			}
+		}
+	}
+	appendRefs(args["reference_images"])
+	if len(refs) == 0 {
+		appendRefs(args["images"])
+	}
+	if len(refs) == 0 {
+		appendRefs(args["image"])
+	}
+	if len(refs) > maxReferenceEditImages {
+		return opts, fmt.Errorf("reference_images 最多支持 %d 张参考图", maxReferenceEditImages)
+	}
+
+	maskRef := str("mask_image")
+	if maskRef == "" {
+		if m, ok := args["mask"].(string); ok {
+			maskRef = strings.TrimSpace(m)
+		}
+	}
+
+	parseRegions := func(raw any) ([]maskRegion, error) {
+		if raw == nil {
+			return nil, nil
+		}
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		var list []maskRegion
+		if err := json.Unmarshal(encoded, &list); err == nil {
+			return list, nil
+		}
+		var single maskRegion
+		if err := json.Unmarshal(encoded, &single); err == nil && (single.Width > 0 || single.Height > 0) {
+			return []maskRegion{single}, nil
+		}
+		return nil, fmt.Errorf("mask_regions 格式无效")
+	}
+	if rawRegions, ok := args["mask_regions"]; ok && rawRegions != nil {
+		regions, err := parseRegions(rawRegions)
+		if err != nil {
+			return opts, err
+		}
+		opts.MaskRegions = regions
+	} else if rawMask, ok := args["mask"]; ok && rawMask != nil && maskRef == "" {
+		if _, isStr := rawMask.(string); !isStr {
+			regions, err := parseRegions(rawMask)
+			if err != nil {
+				return opts, err
+			}
+			opts.MaskRegions = regions
+		}
+	}
+
+	if len(refs) == 0 && (maskRef != "" || len(opts.MaskRegions) > 0) {
+		return opts, fmt.Errorf("使用蒙版编辑时必须通过 reference_images 指定至少一张参考图")
+	}
+
+	if rt != nil && rt.dryRun {
+		return opts, nil
+	}
+
+	for _, ref := range refs {
+		img, err := a.resolveToolImageRef(ctx, rt, ref)
+		if err != nil {
+			return opts, err
+		}
+		opts.Images = append(opts.Images, img)
+	}
+	if maskRef != "" {
+		maskImg, err := a.resolveToolImageRef(ctx, rt, maskRef)
+		if err != nil {
+			return opts, fmt.Errorf("蒙版图解析失败: %w", err)
+		}
+		opts.Mask = &maskImg
+	}
+	return opts, nil
+}
+
+func normalizeToolImageID(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "[图片")
+	s = strings.TrimPrefix(s, "图片")
+	s = strings.Trim(s, " []#")
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "img_") {
+		return lower
+	}
+	if len(lower) > 0 {
+		allDigits := true
+		for _, r := range lower {
+			if r < '0' || r > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return "img_" + lower
+		}
+	}
+	return s
+}
+
+func (a *App) resolveToolImageRef(ctx context.Context, rt *turnRuntime, ref string) (imageFileInput, error) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "" {
+		return imageFileInput{}, fmt.Errorf("图片引用不能为空")
+	}
+	if rt != nil && len(rt.imageCatalog) > 0 {
+		id := normalizeToolImageID(trimmed)
+		if asset, ok := rt.imageCatalog[id]; ok {
+			var data []byte
+			var err error
+			if asset.StorageKey != "" && a.images != nil {
+				data, err = a.images.Read(ctx, asset.StorageKey)
+			} else if asset.MessageID != "" && a.db != nil {
+				data, _, err = a.loadOrCacheMessageImage(ctx, asset.MessageID, asset.PartIndex)
+			} else {
+				err = fmt.Errorf("图片文件不可用")
+			}
+			if err != nil {
+				return imageFileInput{}, fmt.Errorf("读取图片 %s 失败: %w", id, err)
+			}
+			ct := asset.ContentType
+			if imageExtension(ct) == "" {
+				ct = http.DetectContentType(data)
+			}
+			name := asset.Filename
+			if name == "" {
+				name = id + imageExtension(ct)
+			}
+			return imageFileInput{Filename: name, ContentType: ct, Data: data}, nil
+		}
+	}
+	if parsed, err := url.Parse(trimmed); err == nil && validateImageURL(parsed) == nil {
+		data, ct, ext, dlErr := downloadImage(ctx, a.imageClient(), trimmed)
+		if dlErr != nil {
+			return imageFileInput{}, fmt.Errorf("下载参考图片失败: %w", dlErr)
+		}
+		return imageFileInput{Filename: outboundImageFilename("", trimmed, ext), ContentType: ct, Data: data}, nil
+	}
+	if rt != nil && len(rt.imageOrder) > 0 {
+		return imageFileInput{}, fmt.Errorf("未找到图片 %q，当前上下文可用图片编号：%s", ref, strings.Join(rt.imageOrder, ", "))
+	}
+	return imageFileInput{}, fmt.Errorf("未找到图片 %q，当前 24 小时内会话中没有可引用的图片", ref)
 }

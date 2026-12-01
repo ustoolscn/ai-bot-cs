@@ -215,3 +215,83 @@ func TestCacheTokenUsageAcrossAPIs(t *testing.T) {
 		}
 	}
 }
+
+func TestAssistantHistoryImagesAndDeepSeekCarryOver(t *testing.T) {
+	imgPart := domain.ChatContentPart{Type: "image", DataURL: "data:image/png;base64,aW1hZ2U="}
+	history := []domain.ChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "历史图 [图片 img_1]", Parts: []domain.ChatContentPart{{Type: "text", Text: "[图片 img_1]"}, imgPart}},
+		{Role: "assistant", Content: "已生成 [图片 img_2]", Parts: []domain.ChatContentPart{{Type: "text", Text: "[图片 img_2]"}, imgPart}},
+		{Role: "user", Content: "再改一下"},
+	}
+
+	t.Run("completions moves assistant images to user role", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}}}})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "gpt-vision", time.Second)
+		if _, err := c.Chat(context.Background(), history); err != nil {
+			t.Fatal(err)
+		}
+		msgs := req["messages"].([]any)
+		for _, raw := range msgs {
+			m := raw.(map[string]any)
+			if m["role"] == "assistant" {
+				if _, isStr := m["content"].(string); !isStr {
+					t.Fatalf("assistant message must stay plain text on wire: %#v", m)
+				}
+			}
+		}
+		rawJSON, _ := json.Marshal(msgs)
+		if strings.Count(string(rawJSON), `"type":"image_url"`) != 2 {
+			t.Fatalf("expected both user and assistant history images on wire, got: %s", rawJSON)
+		}
+	})
+
+	t.Run("responses moves assistant images to user role", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"output_text": "ok"})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "gpt-vision", time.Second)
+		c.UseResponses = true
+		if _, err := c.Chat(context.Background(), history); err != nil {
+			t.Fatal(err)
+		}
+		input := req["input"].([]any)
+		for _, raw := range input {
+			m := raw.(map[string]any)
+			if m["role"] == "assistant" {
+				if _, isStr := m["content"].(string); !isStr {
+					t.Fatalf("responses assistant message must stay plain text: %#v", m)
+				}
+			}
+		}
+		rawJSON, _ := json.Marshal(input)
+		if strings.Count(string(rawJSON), `"input_image"`) != 2 {
+			t.Fatalf("expected 2 input_image items in responses input, got: %s", rawJSON)
+		}
+	})
+
+	t.Run("deepseek flattens history text while keeping history images", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}}}})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "deepseek-flash", time.Second)
+		if _, err := c.Chat(context.Background(), history); err != nil {
+			t.Fatal(err)
+		}
+		rawJSON, _ := json.Marshal(req["messages"])
+		if strings.Count(string(rawJSON), `"type":"image_url"`) != 2 {
+			t.Fatalf("expected deepseek merged user message to preserve 2 history images, got: %s", rawJSON)
+		}
+	})
+}

@@ -27,12 +27,21 @@
           <div class="md-bubble is-user">
             <small>{{ selected.sender }}</small>
             <p>{{ mentions(selected.question, selected.mentionNames) }}</p>
-            <div v-if="selected.attachments?.length" class="message-image-grid"><div v-for="(v,i) in selected.attachments.filter(p=>p.type==='voice')" :key="i"><audio v-if="v.waveUrl" controls preload="none" :src="v.waveUrl"/><p>{{v.transcript}}</p></div><el-image v-for="(image,index) in selected.attachments.filter(p=>p.type==='image')" :key="image.previewUrl || index" :src="image.previewUrl" :preview-src-list="previewUrls(selected.attachments)" fit="cover" loading="lazy" /></div>
+            <div v-if="selected.attachments?.length" class="message-image-grid">
+              <div v-for="(v,i) in selected.attachments.filter(p=>p.type==='voice')" :key="i"><audio v-if="v.waveUrl" controls preload="none" :src="v.waveUrl"/><p>{{v.transcript}}</p></div>
+              <el-image v-for="(image,index) in selected.attachments.filter(p=>p.type==='image')" :key="image.previewUrl || index" :src="image.previewUrl" :preview-src-list="previewUrls(selected.attachments)" :initial-index="index" fit="cover" loading="lazy" preview-teleported>
+                <template #error><div class="md-img-error">加载失败</div></template>
+              </el-image>
+            </div>
           </div>
           <div v-if="(selected.status !== 'merged' || botAnswer || selected.answerAttachments?.length) && (!selected.handoffStatus || botAnswer || selected.answerAttachments?.length)" class="md-bubble is-bot" :class="{ 'is-empty': !selected.answer && !selected.answerAttachments?.length }">
             <small>{{ selected.botName }}</small>
             <p>{{ botAnswer || (selected.answerAttachments?.length ? '图片回复' : selected.status === 'skipped' ? '判断这条消息无需回复。' : '处理尚未完成或失败，未生成回复。') }}</p>
-            <div v-if="selected.answerAttachments?.length" class="message-image-grid"><el-image v-for="(image,index) in selected.answerAttachments" :key="image.previewUrl || index" :src="image.previewUrl" :preview-src-list="previewUrls(selected.answerAttachments)" fit="cover" loading="lazy" /></div>
+            <div v-if="selected.answerAttachments?.length" class="message-image-grid">
+              <el-image v-for="(image,index) in selected.answerAttachments" :key="image.previewUrl || index" :src="image.previewUrl" :preview-src-list="previewUrls(selected.answerAttachments)" :initial-index="index" fit="cover" loading="lazy" preview-teleported>
+                <template #error><div class="md-img-error">加载失败</div></template>
+              </el-image>
+            </div>
           </div>
           <div v-if="selected.handoffStatus" class="md-bubble is-bot is-human" :class="{ 'is-empty': !selected.humanReplyContent }">
             <small><span class="md-human-tag">人工客服</span>{{ selected.humanRepliedBy || '' }}<template v-if="selected.ticketNumber"> · 工单 #{{ selected.ticketNumber }}</template><template v-if="selected.humanRepliedAt"> · {{ selected.humanRepliedAt }}</template></small>
@@ -71,7 +80,7 @@
           <div v-if="selected.contextMessages?.length" class="context-message-list">
             <article v-for="(message, index) in contextView" :key="`${index}-${message.role}`" class="context-message-item">
               <span :class="`role-${message.role}`" :title="message.speaker">{{ message.speaker }}</span>
-              <div><pre>{{ message.text }}</pre><div v-if="message.parts?.length" class="message-image-grid compact"><el-image v-for="(image,imageIndex) in message.parts" :key="image.previewUrl || imageIndex" :src="image.previewUrl" :preview-src-list="previewUrls(message.parts)" fit="cover" loading="lazy" /></div></div>
+              <div><pre>{{ message.text }}</pre><div v-if="message.parts?.length" class="message-image-grid compact"><el-image v-for="(image,imageIndex) in message.parts" :key="image.previewUrl || imageIndex" :src="image.previewUrl" :preview-src-list="previewUrls(message.parts)" :initial-index="imageIndex" fit="cover" loading="lazy" preview-teleported><template #error><div class="md-img-error">加载失败</div></template></el-image></div></div>
             </article>
           </div>
           <p v-else class="muted md-note">这条消息没有保存上下文。比较早的消息没有记录当时发给模型的内容。</p>
@@ -207,7 +216,7 @@ async function unblockSender() {
   catch (e) { ElMessage.error(e instanceof Error ? e.message : '解除失败') }
   finally { unblocking.value = false }
 }
-function previewUrls(parts?: MessageAttachment[]) { return (parts || []).flatMap(part => part.previewUrl ? [part.previewUrl] : []) }
+function previewUrls(parts?: MessageAttachment[]) { return (parts || []).flatMap(part => part.type === 'image' && part.previewUrl ? [part.previewUrl] : []) }
 function roleText(role: string) { return ({ system: '系统提示', developer: '开发者', user: '用户', assistant: '助手', tool: '工具结果' } as Record<string, string>)[role] || role }
 // 群聊历史把发言人拼在内容前面（“昵称: 内容”），这里拆出来当标签；当前提问那条用消息的发送者。
 const speakerPrefix = /^(【官方客服】)?([^\n:：]{1,40})[:：] /
@@ -298,6 +307,7 @@ useAdminEvents(['messages','message_retractions','agent_runs','model_calls','too
 .md-collapse :deep(.el-collapse-item__header small) { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .md-collapse :deep(.el-collapse-item__header strong) { font-weight: 600; }
 .md-note { margin: 0; font-size: 13px; }
+.md-img-error { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; background: var(--surface-3); color: var(--warning); font-size: 11px; }
 .context-message-item { grid-template-columns: 88px minmax(0, 1fr); }
 .context-message-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 640px) { .md-facts, .md-tokens { grid-template-columns: 1fr 1fr; } .md-facts > div:nth-child(3) { border-left: 0; } }

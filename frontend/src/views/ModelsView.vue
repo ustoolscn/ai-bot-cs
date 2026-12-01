@@ -239,8 +239,28 @@
             <el-alert :title="`请求 endpoint：${testEndpoint}`" type="info" :closable="false" show-icon class="endpoint-alert" />
             <el-form label-position="top">
               <el-form-item v-if="testingModel.kind === 'chat' && testMode === 'chat'" label="System Prompt（可选）"><el-input v-model="testForm.systemPrompt" type="textarea" :rows="2" placeholder="例如：你是一名简洁、准确的客服助手" /></el-form-item>
-              <el-form-item :label="inputLabel"><el-input v-model="testForm.input" type="textarea" :rows="testMode === 'web' ? 2 : 4" :placeholder="testingModel.kind === 'chat' ? '输入要发送给模型的消息' : testingModel.kind === 'decision' ? '输入一条群消息，看它判断要不要回复' : '输入需要生成向量的文本'" /></el-form-item>
-              <el-button type="primary" :loading="testing" :disabled="!testForm.input.trim()" @click="runTest">{{ testMode === 'web' ? '运行联网测试' : '运行测试' }}</el-button>
+              <template v-if="testingModel.kind === 'image'">
+                <el-form-item label="参考图（可选，上传后走图生图 /images/edits，最多 4 张）">
+                  <div class="image-test-picker">
+                    <el-button size="small" :icon="PictureIcon" :disabled="testRefFiles.length >= 4" @click="refFileInput?.click()">选择参考图</el-button>
+                    <input ref="refFileInput" type="file" accept="image/*" multiple hidden @change="onPickRefFiles">
+                    <span v-if="!testRefFiles.length" class="muted">不上传时测试纯文生图</span>
+                    <div v-else class="picked-files">
+                      <el-tag v-for="(f, idx) in testRefFiles" :key="f.name + idx" closable size="small" @close="removeRefFile(idx)">{{ f.name }}</el-tag>
+                    </div>
+                  </div>
+                </el-form-item>
+                <el-form-item v-if="testRefFiles.length" label="蒙版图 mask（可选，局部重绘用）">
+                  <div class="image-test-picker">
+                    <el-button size="small" :icon="PictureIcon" @click="maskFileInput?.click()">{{ testMaskFile ? '更换蒙版图' : '选择蒙版 PNG' }}</el-button>
+                    <input ref="maskFileInput" type="file" accept="image/png,image/*" hidden @change="onPickMaskFile">
+                    <el-tag v-if="testMaskFile" closable size="small" type="warning" @close="testMaskFile = null">{{ testMaskFile.name }}</el-tag>
+                    <span v-else class="muted">透明区域=重绘区域；不透明黑白图则白色区域=重绘区域</span>
+                  </div>
+                </el-form-item>
+              </template>
+              <el-form-item :label="inputLabel"><el-input v-model="testForm.input" type="textarea" :rows="testMode === 'web' ? 2 : 4" :placeholder="testingModel.kind === 'chat' ? '输入要发送给模型的消息' : testingModel.kind === 'decision' ? '输入一条群消息，看它判断要不要回复' : testingModel.kind === 'image' ? '输入画面描述或改图指令' : '输入需要生成向量的文本'" /></el-form-item>
+              <el-button type="primary" :loading="testing" :disabled="!testForm.input.trim()" @click="runTest">{{ testMode === 'web' ? '运行联网测试' : testingModel.kind === 'image' && testRefFiles.length ? '运行图生图测试' : '运行测试' }}</el-button>
             </el-form>
           </div>
           <el-alert v-if="testError" title="测试失败" type="error" :closable="false" show-icon class="test-error"><template #default><pre>{{ testError }}</pre><el-button size="small" :icon="CopyDocument" @click="copyText(testError)">复制错误</el-button></template></el-alert>
@@ -260,7 +280,14 @@
               <details class="raw-json"><summary>原始返回</summary><pre>{{ prettyJSON(testResult.content) }}</pre></details>
               <div class="result-stats"><div><span>耗时</span><strong>{{ testResult.latencyMs }}ms</strong></div><div><span>输入 Token</span><strong>{{ testResult.inputTokens }}</strong></div><div><span>输出 Token</span><strong>{{ testResult.outputTokens }}</strong></div></div>
             </template>
-            <template v-else-if="testResult.kind === 'image'"><el-image v-if="testResult.imageUrl" :src="testResult.imageUrl" :preview-src-list="[testResult.imageUrl]" fit="contain" class="image-result" /><div class="result-stats"><div><span>耗时</span><strong>{{ testResult.latencyMs }}ms</strong></div></div></template>
+            <template v-else-if="testResult.kind === 'image'">
+              <el-image v-if="testResult.imageUrl" :src="testResult.imageUrl" :preview-src-list="[testResult.imageUrl]" fit="contain" preview-teleported class="image-result" />
+              <div class="result-stats">
+                <div><span>耗时</span><strong>{{ testResult.latencyMs }}ms</strong></div>
+                <div v-if="testResult.endpoint"><span>接口</span><strong>{{ testResult.endpoint }}</strong></div>
+                <div v-if="testResult.referenceCount"><span>参考图</span><strong>{{ testResult.referenceCount }} 张{{ testResult.usedMask ? ' + 蒙版' : '' }}</strong></div>
+              </div>
+            </template>
             <template v-else><div class="result-stats"><div><span>耗时</span><strong>{{ testResult.latencyMs }}ms</strong></div><div><span>向量维度</span><strong>{{ testResult.dimensions }}</strong></div><div><span>预览项数</span><strong>{{ Math.min(12, testResult.vectorPreview.length) }}</strong></div></div><pre class="vector-preview">[{{ testResult.vectorPreview.slice(0, 12).map(value => Number(value).toFixed(6)).join(', ') }}{{ testResult.vectorPreview.length > 12 ? ', …' : '' }}]</pre></template>
           </div>
         </div>
@@ -328,13 +355,34 @@ const groups = computed(() => [
   { kind: 'image' as const, title: '生图模型', hint: '“生成图片”技能使用，在每个 AI 客服里选择用哪一个', empty: '添加后，到 AI 客服的“生图模型”里选择。', items: models.value.filter(m => m.kind === 'image') },
 ])
 const testForm = reactive({ input: '', systemPrompt: '' })
+const testRefFiles = ref<File[]>([])
+const testMaskFile = ref<File | null>(null)
+const refFileInput = ref<HTMLInputElement>()
+const maskFileInput = ref<HTMLInputElement>()
+function onPickRefFiles(e: Event) {
+  const input = e.target as HTMLInputElement
+  const picked = Array.from(input.files || [])
+  input.value = ''
+  if (!picked.length) return
+  testRefFiles.value = [...testRefFiles.value, ...picked].slice(0, 4)
+}
+function removeRefFile(idx: number) {
+  testRefFiles.value.splice(idx, 1)
+  if (!testRefFiles.value.length) testMaskFile.value = null
+}
+function onPickMaskFile(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0] || null
+  input.value = ''
+  if (file) testMaskFile.value = file
+}
 const testEndpoint = computed(() => {
   if (!testingModel.value) return ''
   const base = testingModel.value.baseUrl.replace(/\/$/, '')
   if (testingModel.value.kind === 'decision') return `${base}/systemone`
-  if (testingModel.value.provider === 'deepseek' || testingModel.value.provider === 'zhipu') return `${base}/${testingModel.value.kind === 'embedding' ? 'embeddings' : testingModel.value.kind === 'image' ? 'images/generations' : 'chat/completions'}`
+  if (testingModel.value.kind === 'image') return `${base}/${testRefFiles.value.length ? 'images/edits' : 'images/generations'}`
+  if (testingModel.value.provider === 'deepseek' || testingModel.value.provider === 'zhipu') return `${base}/${testingModel.value.kind === 'embedding' ? 'embeddings' : 'chat/completions'}`
   if (testingModel.value.kind === 'embedding') return `${base}/embeddings`
-  if (testingModel.value.kind === 'image') return `${base}/images/generations`
   return `${base}/${testingModel.value.webSearchMode === 'responses' ? 'responses' : 'chat/completions'}`
 })
 const proxies = ref<ModelProxy[]>([]), proxiesLoaded = ref(true), proxyDialog = ref(false), proxySaving = ref(false)
@@ -410,13 +458,19 @@ async function save() {
 function openWorkbench(model: ModelProfile) {
   testingModel.value = model
   testForm.input = model.kind === 'chat' ? '请用一句话介绍你自己。' : model.kind === 'decision' ? '小Q在吗？我的订单一直显示处理中，帮忙看下' : model.kind === 'image' ? '一只坐在窗台上的橘猫，午后阳光' : '这是一段用于测试向量模型的文本。'
-  testForm.systemPrompt = ''; testMode.value = 'chat'; testResult.value = undefined; testError.value = ''; workbenchVisible.value = true
+  testForm.systemPrompt = ''; testMode.value = 'chat'; testRefFiles.value = []; testMaskFile.value = null; testResult.value = undefined; testError.value = ''; workbenchVisible.value = true
 }
 async function runTest() {
   if (!testingModel.value || !testForm.input.trim()) return
   testing.value = true; testResult.value = undefined; testError.value = ''
   try {
-    const result = await api.models.test(testingModel.value.id, { input: testForm.input.trim(), systemPrompt: testingModel.value.kind === 'chat' && testMode.value === 'chat' && testForm.systemPrompt.trim() ? testForm.systemPrompt.trim() : undefined, webSearch: testingModel.value.kind === 'chat' && testMode.value === 'web' ? true : undefined })
+    const result = await api.models.test(testingModel.value.id, {
+      input: testForm.input.trim(),
+      systemPrompt: testingModel.value.kind === 'chat' && testMode.value === 'chat' && testForm.systemPrompt.trim() ? testForm.systemPrompt.trim() : undefined,
+      webSearch: testingModel.value.kind === 'chat' && testMode.value === 'web' ? true : undefined,
+      images: testingModel.value.kind === 'image' && testRefFiles.value.length ? testRefFiles.value : undefined,
+      mask: testingModel.value.kind === 'image' && testRefFiles.value.length && testMaskFile.value ? testMaskFile.value : undefined,
+    })
     testResult.value = result; testingModel.value.latency = result.latencyMs; testingModel.value.status = 'online'
   } catch (error) {
     testingModel.value.status = 'warning'
@@ -522,6 +576,8 @@ useAdminEvents(['model_profiles', 'model_proxies'], load)
 .search-sources { margin: 8px 0 0; padding-left: 20px; max-height: 160px; overflow: auto; font-size: 13px; }
 .search-sources a { color: var(--primary-text); }
 .search-sources small { margin-left: 8px; color: var(--muted); font-size: 12px; }
+.image-test-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; }
+.picked-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .image-result { display: block; width: 100%; max-height: 360px; margin-bottom: 12px; border-radius: 8px; background: var(--surface-2); }
 @media (max-width: 640px) { .price-grid { grid-template-columns: 1fr 1fr; } .proxy-auth-fields { grid-template-columns: 1fr; } }
 </style>

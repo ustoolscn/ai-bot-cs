@@ -117,16 +117,18 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		}
 	}
 	var descriptions, imageIDs []string
+	segContexts := make([]qqTurnContext, 0, len(segments))
 	for _, part := range segments {
 		sub := j
 		sub.MessageID, sub.Content = part.ID, part.Content
-		description, e := a.qqContext(ctx, sub)
+		segCtx, e := a.qqMessageContext(ctx, sub, senderID)
 		if e != nil {
 			finishCheck("", e)
 			return a.retryInbox(ctx, j, e)
 		}
-		if description != "" {
-			descriptions = append(descriptions, description)
+		segContexts = append(segContexts, segCtx)
+		if segCtx.Text != "" {
+			descriptions = append(descriptions, segCtx.Text)
 		}
 		if part.HasImage {
 			imageIDs = append(imageIDs, part.ID)
@@ -229,18 +231,30 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		_ = a.db.QueryRow(ctx, "SELECT last_chime_in_at FROM conversations WHERE id=$1", j.ConversationID).Scan(&lastChimeAt)
 		lastSenderIsBot := len(recent) > 0 && recent[len(recent)-1].Role == "机器人"
 		chimeBlocked, _ := isChimeInBlocked(settings, lastChimeAt, lastSenderIsBot, time.Now())
-		mentioned := j.EventType == "GROUP_AT_MESSAGE_CREATE" || j.MentionsBot
+		personaName := firstNonEmpty(strings.TrimSpace(settings.PersonaName), botName, agent.DefaultSettings().PersonaName)
+		memberNames := a.groupMemberNames(ctx, j.ConversationID, recent, strings.Contains(j.Content, "@"))
+		addressee := analyzeAddressee(addresseeInput{
+			Segments:    segContexts,
+			EventType:   j.EventType,
+			MentionsBot: j.MentionsBot,
+			SenderID:    senderID,
+			SenderName:  senderName,
+			SelfNames:   []string{settings.PersonaName, botName, personaName},
+			MemberNames: memberNames,
+		})
+		mentioned := addressee.MentionsBot
+		weight := evaluateAddresseeWeight(addressee)
 
 		// Only override a negative judgment for an unambiguous call in the user's own text.
 		// Quotes, mentions of others and other QQ elements stay with the contextual judge.
-		calledByName := j.Content == strings.TrimSpace(originalQuestion) && directNameCall(originalQuestion, recent, settings.PersonaName, botName)
-		personaName := firstNonEmpty(strings.TrimSpace(settings.PersonaName), botName, agent.DefaultSettings().PersonaName)
+		calledByName := !addressee.MentionsOther && !addressee.MentionsOtherBot && addressee.QuoteTargetRole != "member" &&
+			j.Content == strings.TrimSpace(originalQuestion) && directNameCall(originalQuestion, recent, settings.PersonaName, botName)
 		decisionPayload := map[string]any{
 			"客服称呼":       personaName,
 			"QQ机器人名称":    botName,
 			"人设性格":       unifiedPersona,
 			"命中直接点名短句":   calledByName,
-			"允许主动搭茬":     !chimeBlocked && !mentioned && !calledByName,
+			"允许主动搭茬":     !chimeBlocked && !mentioned && !calledByName && !weight.SuppressChimeIn,
 			"搭茬活跃度":      settings.Companion.GroupChimeIn,
 			"客服职责":       instructions,
 			"群说明":        j.SystemPrompt,
@@ -250,8 +264,33 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			"当前发言人":      agent.TruncateRunes(firstNonEmpty(senderName, senderID), 48),
 			"当前发言人是人工客服": isStaff,
 			"被直接提及":      mentioned,
+			"提及了其他成员":    addressee.MentionsOther,
 			"含图片附件":      len(imageParts) > 0,
 			"图片来自同一用户上一条未答的消息": priorImage,
+		}
+		if len(addressee.MentionedOthers) > 0 {
+			decisionPayload["被提及的其他成员"] = addressee.MentionedOthers
+		}
+		if addressee.LeadingMentionOther {
+			decisionPayload["句首点名其他成员"] = true
+		}
+		if addressee.MentionsOtherBot {
+			decisionPayload["提及了其他机器人"] = true
+		}
+		if addressee.MentionsAll {
+			decisionPayload["提及了全体成员"] = true
+		}
+		if roleLabel := quoteRoleLabel(addressee.QuoteTargetRole); roleLabel != "" {
+			decisionPayload["引用对象身份"] = roleLabel
+			if addressee.QuoteTargetName != "" {
+				decisionPayload["引用对象昵称"] = addressee.QuoteTargetName
+			}
+		}
+		if weight.Summary != "" {
+			decisionPayload["回复指向权重提示"] = weight.Summary
+		}
+		if weight.WeightDelta < 0 {
+			decisionPayload["回复所需置信度门槛"] = weight.RequiredConfidence
 		}
 		if strings.TrimSpace(summary) != "" {
 			decisionPayload["更早对话摘要"] = summary
@@ -273,17 +312,22 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		if err == nil && perception.Reply == nil {
 			err = fmt.Errorf("回复判断缺少 reply 字段")
 		}
-		if err == nil && calledByName {
-			*perception.Reply = true
-			perception.IsChimeIn = false
+		if err == nil {
+			perception.normalize(skipKB)
+			if calledByName {
+				*perception.Reply = true
+				perception.IsChimeIn = false
+			}
+			if mentioned {
+				perception.IsChimeIn = false
+			}
+			if perception.Reply != nil && *perception.Reply && perception.IsChimeIn && chimeBlocked {
+				*perception.Reply = false
+			}
+			applyAddresseeDecisionGate(&perception, addressee, weight)
+		} else {
+			perception.normalize(skipKB)
 		}
-		if err == nil && mentioned {
-			perception.IsChimeIn = false
-		}
-		if err == nil && perception.Reply != nil && *perception.Reply && perception.IsChimeIn && chimeBlocked {
-			*perception.Reply = false
-		}
-		perception.normalize(skipKB)
 		finish(formatPerceptionFinish(perception, personaName, len([]rune(unifiedPersona)), len(recent)), err)
 		requireWebSearch = perception.NeedsWebSearch
 		if openai.IsHTTPStatus(err, 403) {
@@ -304,6 +348,11 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 				finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
 				rich := a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
 				rich.Reply = perception.Reply
+				rich.Addressee = perception.Addressee
+				rich.ReplyConfidence = perception.ReplyConfidence
+				rich.WeightDelta = perception.WeightDelta
+				rich.WeightedScore = perception.WeightedScore
+				rich.WeightBlockedReason = perception.WeightBlockedReason
 				rich.NeedsWebSearch = perception.NeedsWebSearch
 				rich.IsChimeIn = perception.IsChimeIn
 				if perception.SocialOnly {
@@ -487,9 +536,16 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	if userContent == "" && len(imageParts) > 0 {
 		userContent = "请分析用户发送的图片并回答。"
 	}
+	imgCtx := a.loadConversationImageContext(ctx, j.ConversationID, j.MessageID, eventAt, turns, imageIDs)
+	if imgCtx.HistoryCount > 0 {
+		finishHistImg := a.startStage(ctx, j.MessageID, "历史图片读取")
+		finishHistImg(fmt.Sprintf("24小时内历史 %d 张，共 %d 张", imgCtx.HistoryCount, imgCtx.TotalCount), nil)
+	}
+	rt.imageCatalog = imgCtx.Catalog
+	rt.imageOrder = imgCtx.Order
 	in := agentInput{rt: rt, client: client, profileID: profileID, replyMode: perception.ReplyMode, isChimeIn: perception.IsChimeIn, socialOnly: skipKB,
 		businessPrompt: strings.TrimSpace(instructions + "\n" + j.SystemPrompt), directorNotes: directorNotes, senderIsStaff: isStaff,
-		summary: summary, memories: memories, groupMemories: bundle.GroupMemories, groupVibe: bundle.GroupVibe, knowledge: kbContext, history: turns, requireWebSearch: requireWebSearch, userContent: userContent, imageParts: imageParts, deadline: j.Deadline}
+		summary: summary, memories: memories, groupMemories: bundle.GroupMemories, groupVibe: bundle.GroupVibe, knowledge: kbContext, history: turns, requireWebSearch: requireWebSearch, userContent: userContent, imageParts: imageParts, imageContext: imgCtx, deadline: j.Deadline}
 	out := a.runAgent(ctx, in)
 	steps = append(steps, out.steps...)
 	contextJSON, _ := json.Marshal(out.messages)
@@ -821,9 +877,9 @@ func (a *App) loadHistory(ctx context.Context, conversationID, currentMessageID 
 		if hasContentPart(h.parts, "image") {
 			content = strings.TrimSpace(content + " [图片]")
 		}
-		t := agent.Turn{Role: "user", Name: firstNonEmpty(h.senderName, h.senderID), Content: content, Staff: h.staff}
+		t := agent.Turn{ID: h.id, Role: "user", Name: firstNonEmpty(h.senderName, h.senderID), Content: content, Staff: h.staff, EventAt: h.at}
 		if h.direction == "outbound" {
-			t = agent.Turn{Role: "assistant", Content: content}
+			t = agent.Turn{ID: h.id, Role: "assistant", Content: content, EventAt: h.at}
 		}
 		turns = append(turns, t)
 	}
@@ -935,6 +991,7 @@ type agentInput struct {
 	history          []agent.Turn
 	userContent      string
 	imageParts       []domain.ChatContentPart
+	imageContext     contextImageBundle
 	deadline         *time.Time
 }
 
@@ -995,7 +1052,7 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 	}
 	systems := agent.BuildSystemPrompt(agent.PromptInput{Settings: s, ConversationType: rt.conversationType, ReplyMode: in.replyMode, IsChimeIn: in.isChimeIn, SocialOnly: in.socialOnly, BusinessPrompt: in.businessPrompt,
 		DirectorNotes: in.directorNotes, SenderName: rt.senderName, SenderIsStaff: in.senderIsStaff, Now: time.Now().In(chinaLocation), Summary: in.summary, Memories: in.memories,
-		GroupMemories: in.groupMemories, GroupVibe: in.groupVibe, Knowledge: in.knowledge, LiveSnapshot: live, Skills: skills, ToolsAvailable: len(tools) > 0, WebSearchAvailable: in.client.HasWebSearch()})
+		GroupMemories: in.groupMemories, GroupVibe: in.groupVibe, Knowledge: in.knowledge, LiveSnapshot: live, Skills: skills, ToolsAvailable: len(tools) > 0, WebSearchAvailable: in.client.HasWebSearch(), ContextImageCount: in.imageContext.TotalCount})
 	var extraRules []string
 	if rt.recentStatus {
 		extraRules = append(extraRules, "本群已有近期网站状态答复。若被追问状态，简短提示查看群里的状态消息。不要重复指标、发状态图、调用状态技能或用联网搜索重新查状态。其他问题照常回答。")
@@ -1006,12 +1063,21 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 	if len(extraRules) > 0 && len(systems) > 0 {
 		systems[len(systems)-1] = strings.TrimSpace(systems[len(systems)-1] + "\n\n" + strings.Join(extraRules, "\n"))
 	}
-	messages := make([]domain.ChatMessage, 0, len(systems)+len(in.history)+1)
+	messages := make([]domain.ChatMessage, 0, len(systems)+len(in.history)+2)
 	for _, sp := range systems {
 		messages = append(messages, domain.ChatMessage{Role: "system", Content: sp})
 	}
-	messages = append(messages, historyMessages(in.history, rt.conversationType)...)
-	messages = append(messages, domain.ChatMessage{Role: "user", Name: firstNonEmpty(rt.senderName, rt.senderID), Content: in.userContent, Parts: in.imageParts})
+	messages = append(messages, historyMessagesWithImages(in.history, in.imageContext, rt.conversationType)...)
+	currContent := in.userContent
+	currParts := in.imageParts
+	if len(in.imageContext.Current) > 0 {
+		currParts = buildLabeledImageParts(in.imageContext.Current)
+		tag := formatImageTags(in.imageContext.Current)
+		if tag != "" && !strings.Contains(currContent, tag) {
+			currContent = strings.TrimSpace(currContent + " " + tag)
+		}
+	}
+	messages = append(messages, domain.ChatMessage{Role: "user", Name: firstNonEmpty(rt.senderName, rt.senderID), Content: currContent, Parts: currParts})
 
 	out := agentOutput{}
 	opts := domain.ChatOptions{RequireWebSearch: requireSearch, Tools: tools, MaxOutputTokens: s.MaxOutputTokens}
@@ -1027,6 +1093,16 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 		started := time.Now()
 		finish := a.startStage(ctx, rt.messageID, fmt.Sprintf("模型生成 · 第 %d 轮", step+1))
 		res, err := in.client.ChatWith(ctx, messages, callOpts)
+		if err != nil && step == 0 && in.imageContext.HistoryCount > 0 && isMultimodalHistoryRejected(err) {
+			if stripped, ok := stripHistoryImages(messages); ok {
+				if a.log != nil {
+					a.log.Warn("model rejected historical images, retrying without history images", "model", in.client.Model, "error", err)
+				}
+				messages = stripped
+				started = time.Now()
+				res, err = in.client.ChatWith(ctx, messages, callOpts)
+			}
+		}
 		latency := time.Since(started).Milliseconds()
 		detail := in.client.Model
 		if res.Searched {

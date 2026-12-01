@@ -33,7 +33,7 @@
               <span class="pill" :class="stateOf(h).tone">{{ stateOf(h).text }}</span>
               <time>{{ relativeTime(h.createdAt) }}</time>
             </div>
-            <p><MsgText :text="h.messageContent || lastInbound(h)?.content" fallback="—" /></p>
+            <p><MsgText :text="h.messageContent || lastInbound(h)?.content" :fallback="hasImages(lastInbound(h)) ? '[图片]' : '—'" /></p>
             <small>{{ h.conversationName }} · {{ h.reason || '转人工' }}</small>
           </button>
           <EmptyState v-if="!loading && !items.length" :mood="status === 'active' ? 'happy' : 'sleepy'" :title="status === 'active' ? '没有进行中的工单' : '这里还没有记录'" :description="status === 'active' ? '用户说“找人工”或机器人答不上来时，会出现在这里。' : undefined" />
@@ -57,7 +57,20 @@
           <div ref="chatBox" class="chat-scroll">
             <div v-for="m in current.recent" :key="m.id" class="chat-row" :class="[m.direction, { human: m.eventType === 'HUMAN_REPLY', selected: m.id === targetId }]">
               <small>{{ m.direction === 'inbound' ? (m.senderName || '用户') : m.eventType === 'HUMAN_REPLY' ? '人工客服' + (m.senderName ? ' ' + m.senderName : '') : '机器人' }} · {{ formatTime(m.eventAt) }}</small>
-              <div class="chat-bubble"><MsgText :text="m.content" /></div>
+              <div class="chat-bubble">
+                <MsgText v-if="m.content" :text="m.content" />
+                <div v-if="msgImages(m).length" class="handoff-images">
+                  <el-image v-for="(img, idx) in msgImages(m)" :key="img.previewUrl || idx" :src="img.previewUrl" :preview-src-list="msgImages(m).map(x => x.previewUrl!)" :initial-index="idx" fit="cover" preview-teleported>
+                    <template #error><div class="handoff-img-error"><el-icon><Picture /></el-icon><span>图片加载失败</span></div></template>
+                  </el-image>
+                </div>
+                <div v-for="(v, idx) in msgVoices(m)" :key="'v' + idx" class="handoff-voice">
+                  <audio v-if="v.waveUrl" controls preload="none" :src="v.waveUrl" />
+                  <span v-if="v.transcript">{{ v.transcript }}</span>
+                </div>
+                <span v-for="(f, idx) in msgFiles(m)" :key="'f' + idx" class="handoff-file"><el-icon><Document /></el-icon>{{ f.filename || f.transcript || '附件' }}</span>
+                <span v-if="!m.content && !msgImages(m).length && !msgVoices(m).length && !msgFiles(m).length" class="muted">—</span>
+              </div>
               <span v-if="m.status === 'failed'" class="send-failed" :title="m.deliveryError"><el-icon><WarningFilled /></el-icon>发送失败{{ m.deliveryError ? `：${friendlyError(m.deliveryError)}` : '' }}</span>
               <span v-else-if="m.eventType === 'HUMAN_REPLY' && (m.status === 'pending' || m.status === 'processing')" class="send-pending"><el-icon class="is-loading"><Loading /></el-icon>发送中</span>
               <el-button v-if="m.direction === 'inbound' && mine && m.id !== targetId" link type="primary" size="small" @click="targetId = m.id">回复这条</el-button>
@@ -67,7 +80,7 @@
           <div v-if="current.status === 'open'" class="composer-gate"><span>接单后才能回复，用户会收到“人工客服已接入”。</span><el-button type="primary" :icon="Headset" :loading="acting" @click="claim(current)">接单</el-button></div>
           <div v-else-if="current.status === 'processing' && !mine" class="composer-gate"><span>{{ current.claimedByName || '其他客服' }}{{ current.claimedVia === 'qq' ? ' 正在手机 QQ 上处理' : ' 正在处理' }}，只有接单人可以回复和结单。</span></div>
           <footer v-else-if="current.status === 'processing'" class="composer">
-            <div v-if="target" class="composer-target"><el-icon><ChatLineSquare /></el-icon><span>回复：<MsgText :text="target.content" /></span></div>
+            <div v-if="target" class="composer-target"><el-icon><ChatLineSquare /></el-icon><span>回复：<MsgText :text="target.content" :fallback="hasImages(target) ? '[图片]' : '—'" /></span></div>
             <el-input v-model="replyText" type="textarea" :rows="3" resize="none" :disabled="!target" :placeholder="target ? '输入回复，会以机器人身份发到 QQ。Ctrl/⌘ + Enter 发送' : '这位用户没有可回复的消息'" @keydown.enter.ctrl.exact.prevent="send" @keydown.enter.meta.exact.prevent="send" />
             <div class="composer-actions">
               <el-checkbox v-model="learn">同时把这次回答提交为候选知识</el-checkbox>
@@ -85,12 +98,13 @@
 <script setup lang="ts">
 import { useAdminEvents } from '@/composables/useAdminEvents'
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ChatLineSquare, CircleCheck, Headset, Loading, Promotion, Refresh, WarningFilled } from '@element-plus/icons-vue'
+import { ChatLineSquare, CircleCheck, Document, Headset, Loading, Picture, Promotion, Refresh, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import EmptyState from '@/components/EmptyState.vue'
 import MsgText from '@/components/MsgText.vue'
 import HoloBanner3D from '@/components/three/HoloBanner3D.vue'
-import { agentApi, formatTime, type Handoff } from '@/api/agent'
+import { agentApi, formatTime, type Handoff, type HandoffMessage } from '@/api/agent'
+import type { MessageAttachment } from '@/types'
 import { useShellStore } from '@/stores/shell'
 import { useAuthStore } from '@/stores/auth'
 import { animateStagger } from '@/utils/motion'
@@ -145,6 +159,11 @@ const notice = computed(() => {
 
 // 后端错误形如 “qq_active_send_failed: 提示文字：QQ 原始错误”，只展示错误码之后的中文部分
 function friendlyError(value: string) { return value.replace(/^[a-z_]+:\s*/, '') }
+function msgParts(m?: HandoffMessage): MessageAttachment[] { return Array.isArray(m?.parts) ? m.parts : [] }
+function msgImages(m?: HandoffMessage) { return msgParts(m).filter(p => p.type === 'image' && p.previewUrl) }
+function msgVoices(m?: HandoffMessage) { return msgParts(m).filter(p => p.type === 'voice') }
+function msgFiles(m?: HandoffMessage) { return msgParts(m).filter(p => !(p.type === 'image' && p.previewUrl) && p.type !== 'voice' && p.type !== 'text') }
+function hasImages(m?: HandoffMessage) { return msgImages(m).length > 0 }
 function lastInbound(h: Handoff) { return [...h.recent].reverse().find(m => m.direction === 'inbound') }
 function relativeTime(value?: string) {
   if (!value) return ''
@@ -223,5 +242,11 @@ useAdminEvents(['handoffs','messages','outbox_tasks'], () => load(true))
 .composer-actions .muted { flex: 1 1 160px; min-width: 0; }
 .head-actions .el-button + .el-button { margin-left: 0; }
 .head-actions { flex-shrink: 0; display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.handoff-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.handoff-images .el-image { width: 150px; min-height: 100px; max-height: 200px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-3); cursor: zoom-in; }
+.handoff-img-error { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 100%; min-height: 100px; color: var(--warning); font-size: 12px; }
+.handoff-voice { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.handoff-voice audio { max-width: 240px; height: 34px; }
+.handoff-file { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-2); font-size: 13px; }
 .composer-gate { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 10px 20px; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-2); font-size: 13px; animation: rise var(--dur-slow) var(--ease); }
 </style>

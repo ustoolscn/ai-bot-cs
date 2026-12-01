@@ -703,8 +703,79 @@ func (a *App) testModel(c *gin.Context) {
 		WebSearch    *bool  `json:"webSearch"`
 		Input        string `json:"input"`
 		SystemPrompt string `json:"systemPrompt"`
+		Size         string `json:"size"`
+		Quality      string `json:"quality"`
+		Background   string `json:"background"`
 	}
-	if err := c.ShouldBindJSON(&in); err != nil && !errors.Is(err, io.EOF) {
+	isMultipart := strings.HasPrefix(strings.ToLower(c.GetHeader("Content-Type")), "multipart/form-data")
+	var imgOpts imageGenOptions
+	if isMultipart {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (maxReferenceEditImages+2)*maxInboundImageSize)
+		if err := c.Request.ParseMultipartForm(16 << 20); err != nil {
+			fail(c, 400, "invalid_request", "测试图片表单无效或体积过大")
+			return
+		}
+		defer c.Request.MultipartForm.RemoveAll()
+		in.Input = c.PostForm("input")
+		in.Size = strings.TrimSpace(c.PostForm("size"))
+		in.Quality = strings.TrimSpace(c.PostForm("quality"))
+		in.Background = strings.TrimSpace(c.PostForm("background"))
+		imgOpts.Size = in.Size
+		imgOpts.Quality = in.Quality
+		imgOpts.Background = in.Background
+		imgOpts.InputFidelity = strings.TrimSpace(c.PostForm("inputFidelity"))
+		imgOpts.MaskInvert = strings.EqualFold(strings.TrimSpace(c.PostForm("maskInvert")), "true")
+		if rawRegions := strings.TrimSpace(c.PostForm("maskRegions")); rawRegions != "" {
+			if err := json.Unmarshal([]byte(rawRegions), &imgOpts.MaskRegions); err != nil {
+				fail(c, 400, "invalid_request", "maskRegions JSON 格式无效")
+				return
+			}
+		}
+		if c.Request.MultipartForm != nil {
+			files := append(c.Request.MultipartForm.File["images"], c.Request.MultipartForm.File["image"]...)
+			if len(files) > maxReferenceEditImages {
+				fail(c, 400, "invalid_request", fmt.Sprintf("参考图最多上传 %d 张", maxReferenceEditImages))
+				return
+			}
+			for _, fh := range files {
+				if fh.Size > maxInboundImageSize {
+					fail(c, 400, "invalid_request", "单张参考图不能超过 10 MB")
+					return
+				}
+				f, openErr := fh.Open()
+				if openErr != nil {
+					fail(c, 400, "invalid_request", "读取参考图失败")
+					return
+				}
+				b, readErr := io.ReadAll(io.LimitReader(f, maxInboundImageSize+1))
+				f.Close()
+				if readErr != nil || len(b) > maxInboundImageSize {
+					fail(c, 400, "invalid_request", "参考图读取失败或超过 10 MB")
+					return
+				}
+				imgOpts.Images = append(imgOpts.Images, imageFileInput{Filename: fh.Filename, ContentType: fh.Header.Get("Content-Type"), Data: b})
+			}
+			if masks := c.Request.MultipartForm.File["mask"]; len(masks) > 0 {
+				fh := masks[0]
+				if fh.Size > maxInboundImageSize {
+					fail(c, 400, "invalid_request", "蒙版图片不能超过 10 MB")
+					return
+				}
+				f, openErr := fh.Open()
+				if openErr != nil {
+					fail(c, 400, "invalid_request", "读取蒙版图片失败")
+					return
+				}
+				b, readErr := io.ReadAll(io.LimitReader(f, maxInboundImageSize+1))
+				f.Close()
+				if readErr != nil || len(b) > maxInboundImageSize {
+					fail(c, 400, "invalid_request", "蒙版图片读取失败或超过 10 MB")
+					return
+				}
+				imgOpts.Mask = &imageFileInput{Filename: fh.Filename, ContentType: fh.Header.Get("Content-Type"), Data: b}
+			}
+		}
+	} else if err := c.ShouldBindJSON(&in); err != nil && !errors.Is(err, io.EOF) {
 		fail(c, 400, "invalid_request", "测试参数格式无效")
 		return
 	}
@@ -741,13 +812,23 @@ func (a *App) testModel(c *gin.Context) {
 		return
 	}
 	if kind == "image" {
-		data, typ, err := a.requestImage(c, cl, firstNonEmpty(strings.TrimSpace(in.Input), "画一个蓝色圆形，白色背景。"))
+		imgOpts.Prompt = firstNonEmpty(strings.TrimSpace(in.Input), "画一个蓝色圆形，白色背景。")
+		if !isMultipart {
+			imgOpts.Size = strings.TrimSpace(in.Size)
+			imgOpts.Quality = strings.TrimSpace(in.Quality)
+			imgOpts.Background = strings.TrimSpace(in.Background)
+		}
+		data, typ, err := a.requestImageWithOptions(c, cl, imgOpts)
 		if err != nil {
 			fail(c, 502, "model_error", err.Error())
 			return
 		}
 		a.recordModelCall(c, "", "", c.Param("id"), "image", domain.ChatResult{}, time.Since(started).Milliseconds(), nil)
-		ok(c, gin.H{"kind": kind, "model": model, "content": "已生成一张测试图片。", "contentType": typ, "imageUrl": "data:" + typ + ";base64," + base64.StdEncoding.EncodeToString(data), "sizeBytes": len(data), "latencyMs": time.Since(started).Milliseconds()})
+		endpoint := "/images/generations"
+		if len(imgOpts.Images) > 0 {
+			endpoint = "/images/edits"
+		}
+		ok(c, gin.H{"kind": kind, "model": model, "content": "已生成一张测试图片。", "contentType": typ, "imageUrl": "data:" + typ + ";base64," + base64.StdEncoding.EncodeToString(data), "sizeBytes": len(data), "latencyMs": time.Since(started).Milliseconds(), "endpoint": endpoint, "referenceCount": len(imgOpts.Images), "usedMask": imgOpts.Mask != nil || len(imgOpts.MaskRegions) > 0})
 		return
 	}
 	if kind == "embedding" {
@@ -909,7 +990,7 @@ func (a *App) listMessages(c *gin.Context) {
 	}
 	query := `SELECT message_mention_names(m,` + messageMentionText + `) AS "mentionNames",` + messageSenderColumns + `,m.id::text,m.content AS question,m.parts,m.sender_name AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",
 		m.platform_message_id AS "platformMessageId",c.name AS "conversationName",b.name AS "botName",
-		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",` + handoffStatusColumns + `, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
+		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",COALESCE((SELECT jsonb_agg(jsonb_build_object('id',x.id::text,'parts',x.parts) ORDER BY x.created_at ASC,x.event_at ASC,x.id ASC) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'[]'::jsonb) AS "answerReplies",` + handoffStatusColumns + `, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
 		COALESCE(mp.name,mp.model,'') AS model,` + messageUsageColumns + `,
 		COALESCE(mc.latency_ms,0) AS "modelLatencyMs",COALESCE(ar.context_latency_ms,0) AS "contextLatencyMs",
 		COALESCE(ar.retrieval_latency_ms,0) AS "retrievalLatencyMs",CASE WHEN jsonb_typeof(ar.retrieved_chunks)='array' THEN jsonb_array_length(ar.retrieved_chunks) ELSE 0 END AS "knowledgeHits",
@@ -949,7 +1030,7 @@ func (a *App) getMessage(c *gin.Context) {
 	var msg map[string]any
 	rows, err := a.db.Query(c, `SELECT message_mention_names(m,concat_ws(' ',`+messageMentionText+`,(SELECT string_agg(r.context_messages::text,' ') FROM agent_runs r WHERE r.message_id=m.id))) AS "mentionNames",`+messageSenderColumns+`,message_timeline(m) AS timeline,m.id::text,m.content AS question,m.parts,m.sender_name AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",m.raw_event AS "rawEvent",
 		m.platform_message_id AS "platformMessageId",c.name AS "conversationName",b.name AS "botName",
-		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",`+handoffStatusColumns+`, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
+		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",COALESCE((SELECT jsonb_agg(jsonb_build_object('id',x.id::text,'parts',x.parts) ORDER BY x.created_at ASC,x.event_at ASC,x.id ASC) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'[]'::jsonb) AS "answerReplies",`+handoffStatusColumns+`, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
 		COALESCE(mp.name,mp.model,'') AS model,`+messageUsageColumns+`,
 		COALESCE(mc.latency_ms,0) AS "modelLatencyMs",COALESCE(ar.context_latency_ms,0) AS "contextLatencyMs",
 		COALESCE(ar.retrieval_latency_ms,0) AS "retrievalLatencyMs",CASE WHEN jsonb_typeof(ar.retrieved_chunks)='array' THEN jsonb_array_length(ar.retrieved_chunks) ELSE 0 END AS "knowledgeHits",
@@ -993,8 +1074,13 @@ func (a *App) getMessage(c *gin.Context) {
 	fd, _ := rowsJSON(fb)
 	msg["feedback"] = fd
 	var replies []map[string]any
-	if rr, err := a.db.Query(c, `SELECT x.id::text,x.event_type AS "eventType",x.content,x.status,x.event_at AS "eventAt" FROM messages i JOIN messages x ON x.conversation_id=i.conversation_id AND x.reply_to_message_id=i.platform_message_id AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' WHERE i.id=$1 ORDER BY x.event_at`, c.Param("id")); err == nil {
+	if rr, err := a.db.Query(c, `SELECT x.id::text,x.event_type AS "eventType",x.content,x.parts,x.status,x.event_at AS "eventAt" FROM messages i JOIN messages x ON x.conversation_id=i.conversation_id AND x.reply_to_message_id=i.platform_message_id AND x.direction='outbound' AND x.event_type<>'PROCESSING_ACK' WHERE i.id=$1 ORDER BY x.event_at`, c.Param("id")); err == nil {
 		replies, _ = rowsJSON(rr)
+		for _, reply := range replies {
+			if rid, _ := reply["id"].(string); rid != "" {
+				reply["parts"] = publicContentParts(rid, reply["parts"])
+			}
+		}
 	}
 	msg["replies"] = replies
 	var senderStaff bool
@@ -1434,13 +1520,22 @@ func (a *App) persistInbound(ctx context.Context, botID string, env qq.Envelope,
 			}
 		}
 	}
+	commitInbound := func() error {
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		if hasUncachedImage(msg.Parts) {
+			a.enqueueJob(ctx, "cache_message_images", map[string]any{"messageId": mid}, "cache_images:"+mid)
+		}
+		return nil
+	}
 	if !blocked {
 		handled, e := a.operatorCommand(ctx, tx, msg, cid, mid)
 		if e != nil {
 			return e
 		}
 		if handled {
-			return tx.Commit(ctx)
+			return commitInbound()
 		}
 	}
 	needsReview := !blocked && guardEnabled && msg.ConversationType == "group"
@@ -1455,7 +1550,7 @@ func (a *App) persistInbound(ctx context.Context, botID string, env qq.Envelope,
 			if e != nil {
 				return e
 			}
-			return tx.Commit(ctx)
+			return commitInbound()
 		}
 	}
 	if !blocked && conversationEnabled {
@@ -1475,7 +1570,7 @@ func (a *App) persistInbound(ctx context.Context, botID string, env qq.Envelope,
 	if err != nil {
 		return err
 	}
-	if err = tx.Commit(ctx); err != nil {
+	if err = commitInbound(); err != nil {
 		return err
 	}
 	if !blocked && !needsReview && senderIsStaff && (strings.TrimSpace(msg.Text) != "" || hasContentPart(msg.Parts, "image") || hasContentPart(msg.Parts, "video")) {

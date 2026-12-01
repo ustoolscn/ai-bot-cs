@@ -102,6 +102,12 @@ export interface ModelTestInput {
   systemPrompt?: string
   /** 联网测试：要求本次请求带上联网搜索 */
   webSearch?: boolean
+  /** 图生图测试：可选 1~4 张参考图 */
+  images?: File[]
+  /** 局部重绘测试：可选蒙版图（PNG 透明区域或黑白图白色区域表示重绘） */
+  mask?: File | null
+  size?: string
+  quality?: string
 }
 
 export interface ModelSearchSource {
@@ -113,7 +119,7 @@ export interface ModelSearchSource {
 export type ModelTestResult =
   | { kind: 'chat'; model: string; content: string; latencyMs: number; inputTokens: number; outputTokens: number; searched?: boolean; searchQueries?: string[]; sources?: ModelSearchSource[] }
   | { kind: 'embedding'; model: string; dimensions: number; vectorPreview: number[]; latencyMs: number }
-  | { kind: 'image'; model: string; imageUrl?: string; latencyMs: number }
+  | { kind: 'image'; model: string; imageUrl?: string; latencyMs: number; endpoint?: string; referenceCount?: number; usedMask?: boolean }
   | { kind: 'decision'; model: string; content: string; decision: ModelDecision; latencyMs: number; inputTokens: number; outputTokens: number }
 
 export interface ModelDecision { reply: boolean; socialOnly: boolean; needsWebSearch: boolean }

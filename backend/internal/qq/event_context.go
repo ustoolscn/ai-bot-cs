@@ -5,9 +5,20 @@ import (
 	"strings"
 )
 
+type MentionTarget struct {
+	ID     string
+	AllIDs []string
+	Name   string
+	Role   string
+	Scope  string
+	Bot    bool
+	IsYou  bool
+}
+
 type EventDescription struct {
 	Reference, Elements, Extra string
 	IsQuote                    bool
+	Mentions                   []MentionTarget
 }
 
 func DescribeEvent(raw []byte) EventDescription {
@@ -16,14 +27,19 @@ func DescribeEvent(raw []byte) EventDescription {
 			MessageElement
 			Scene    struct{ Ext []string } `json:"message_scene"`
 			Mentions []struct {
-				ID       string `json:"member_openid"`
+				ID       string `json:"id"`
+				MemberID string `json:"member_openid"`
+				OpenID   string `json:"openid"`
 				Name     string `json:"member_nickname"`
-				Username string
-				Scope    string
+				Nickname string `json:"nickname"`
+				Nick     string `json:"nick"`
+				Username string `json:"username"`
+				Scope    string `json:"scope"`
 				Role     string `json:"member_role"`
-				Bot      bool
-			}
-		}
+				Bot      bool   `json:"bot"`
+				IsYou    bool   `json:"is_you"`
+			} `json:"mentions"`
+		} `json:"d"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
 		return EventDescription{}
@@ -60,22 +76,53 @@ func DescribeEvent(raw []byte) EventDescription {
 	}
 	visit(d.MessageElement, false)
 	for _, m := range d.Mentions {
-		if m.Scope == "all" {
+		target := MentionTarget{
+			Role:  strings.TrimSpace(m.Role),
+			Scope: strings.ToLower(strings.TrimSpace(m.Scope)),
+			Bot:   m.Bot,
+			IsYou: m.IsYou,
+		}
+		for _, candidate := range []string{m.MemberID, m.OpenID, m.ID} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" {
+				continue
+			}
+			if target.ID == "" {
+				target.ID = candidate
+			}
+			seen := false
+			for _, existing := range target.AllIDs {
+				if existing == candidate {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				target.AllIDs = append(target.AllIDs, candidate)
+			}
+		}
+		for _, candidate := range []string{m.Name, m.Nickname, m.Nick, m.Username} {
+			candidate = strings.TrimSpace(candidate)
+			if candidate != "" {
+				target.Name = candidate
+				break
+			}
+		}
+		r.Mentions = append(r.Mentions, target)
+
+		if target.Scope == "all" {
 			extra = append(extra, "@全体成员")
 			continue
 		}
-		name := m.Name
+		name := target.Name
 		if name == "" {
-			name = m.Username
-		}
-		if name == "" {
-			name = m.ID
+			name = target.ID
 		}
 		if m.Bot {
 			name += "（机器人）"
 		}
 		if name != "" {
-			extra = append(extra, "@"+name+" "+m.Role)
+			extra = append(extra, strings.TrimSpace("@"+name+" "+target.Role))
 		}
 	}
 	r.Elements = strings.Join(elements, "\n")

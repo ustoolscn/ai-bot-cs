@@ -13,24 +13,39 @@ import (
 	"ai-bot/backend/internal/domain"
 )
 
-// TurnPerception captures pre-reply intent, emotional valence, sarcasm, and memory focus.
+// TurnPerception captures pre-reply intent, addressee judgment, emotional valence, sarcasm, and memory focus.
 type TurnPerception struct {
-	Reply            *bool   `json:"reply,omitempty"`
-	ReplyMode        string  `json:"replyMode,omitempty"` // help | empathy | banter | brief_ack
-	SocialOnly       bool    `json:"socialOnly,omitempty"`
-	NeedsWebSearch   bool    `json:"needsWebSearch,omitempty"`
-	IsChimeIn        bool    `json:"isChimeIn,omitempty"`
-	UserMood         string  `json:"userMood,omitempty"`
-	MoodIntensity    float64 `json:"moodIntensity,omitempty"`
-	Valence          float64 `json:"valence,omitempty"`
-	Sarcasm          bool    `json:"sarcasm,omitempty"`
-	NeedEmpathyFirst bool    `json:"needEmpathyFirst,omitempty"`
-	MemoryFocus      string  `json:"memoryFocus,omitempty"` // facts | episodes | inside_jokes | issues | all | none
-	TopicHint        string  `json:"topicHint,omitempty"`
-	SuggestHandoff   bool    `json:"suggestHandoff,omitempty"`
+	Reply               *bool    `json:"reply,omitempty"`
+	Addressee           string   `json:"addressee,omitempty"`           // bot | other | everyone | unclear
+	ReplyConfidence     *float64 `json:"replyConfidence,omitempty"`     // 0.0 - 1.0 raw confidence that this turn needs our reply
+	WeightDelta         float64  `json:"weightDelta,omitempty"`         // deterministic addressee weight adjustment
+	WeightedScore       *float64 `json:"weightedScore,omitempty"`       // clamp(replyConfidence + weightDelta, 0, 1)
+	WeightBlockedReason string   `json:"weightBlockedReason,omitempty"` // populated when addressee weighting suppresses a reply
+	ReplyMode           string   `json:"replyMode,omitempty"`           // help | empathy | banter | brief_ack
+	SocialOnly          bool     `json:"socialOnly,omitempty"`
+	NeedsWebSearch      bool     `json:"needsWebSearch,omitempty"`
+	IsChimeIn           bool     `json:"isChimeIn,omitempty"`
+	UserMood            string   `json:"userMood,omitempty"`
+	MoodIntensity       float64  `json:"moodIntensity,omitempty"`
+	Valence             float64  `json:"valence,omitempty"`
+	Sarcasm             bool     `json:"sarcasm,omitempty"`
+	NeedEmpathyFirst    bool     `json:"needEmpathyFirst,omitempty"`
+	MemoryFocus         string   `json:"memoryFocus,omitempty"` // facts | episodes | inside_jokes | issues | all | none
+	TopicHint           string   `json:"topicHint,omitempty"`
+	SuggestHandoff      bool     `json:"suggestHandoff,omitempty"`
 }
 
 func (p *TurnPerception) normalize(fallbackSocial bool) {
+	switch strings.ToLower(strings.TrimSpace(p.Addressee)) {
+	case "bot", "other", "everyone", "unclear":
+		p.Addressee = strings.ToLower(strings.TrimSpace(p.Addressee))
+	default:
+		p.Addressee = ""
+	}
+	if p.ReplyConfidence != nil {
+		v := clampUnit(*p.ReplyConfidence)
+		p.ReplyConfidence = &v
+	}
 	switch p.ReplyMode {
 	case "help", "empathy", "banter", "brief_ack":
 	default:
@@ -305,6 +320,12 @@ func formatPerceptionFinish(p TurnPerception, personaName string, styleLen, rece
 	} else if p.IsChimeIn {
 		decisionText = "群聊搭茬"
 	}
-	return fmt.Sprintf("%s（%s/%s），客服 %s，性格 %d 字，近期群聊 %d 条",
-		decisionText, p.ReplyMode, p.UserMood, personaName, styleLen, recentLen)
+	detail := fmt.Sprintf("%s/%s", p.ReplyMode, p.UserMood)
+	if p.WeightBlockedReason != "" {
+		detail = p.WeightBlockedReason + "，" + detail
+	} else if p.WeightedScore != nil && p.WeightDelta != 0 {
+		detail = fmt.Sprintf("加权%.2f，%s", *p.WeightedScore, detail)
+	}
+	return fmt.Sprintf("%s（%s），客服 %s，性格 %d 字，近期群聊 %d 条",
+		decisionText, detail, personaName, styleLen, recentLen)
 }

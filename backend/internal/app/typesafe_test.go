@@ -50,6 +50,62 @@ func TestTypeSafeReplyDecision(t *testing.T) {
 	if err != nil || res.Content != `{"needsWebSearch":false,"reply":true,"socialOnly":true}` || res.InputTokens != 42 || res.OutputTokens != 3 {
 		t.Fatalf("unexpected decision: %+v, %v", res, err)
 	}
+	_, scores, err := cl.TypeSafeDecisionScores(context.Background(), json.RawMessage(`{"当前消息":"你好"}`), replyQuestions)
+	if err != nil || scores["reply"] != 0.5 || scores["socialOnly"] != 1 || scores["needsWebSearch"] != 0.499 {
+		t.Fatalf("unexpected scores: %+v, %v", scores, err)
+	}
+}
+
+func TestTypeSafeDecisionAddresseeWeighting(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ State map[string]any }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		msg, _ := body.State["当前消息"].(string)
+		if strings.Contains(msg, "小助手帮看下") {
+			io.WriteString(w, `{"answers":{"reply":{"type":"noul","noul":0.93},"socialOnly":{"type":"noul","noul":0},"needsWebSearch":{"type":"noul","noul":0}}}`)
+		} else {
+			// Model is mildly tempted (0.72 >= 0.50) by a question addressed to another member.
+			io.WriteString(w, `{"answers":{"reply":{"type":"noul","noul":0.72},"socialOnly":{"type":"noul","noul":0},"needsWebSearch":{"type":"noul","noul":0}}}`)
+		}
+	}))
+	defer server.Close()
+
+	cl := openai.New(server.URL+"/v1", "test-key", "jev-latest", time.Second)
+	sig := addresseeSignals{MentionsOther: true, StructuredOtherMention: true, LeadingMentionOther: true, MentionedOthers: []string{"老王"}}
+	weight := evaluateAddresseeWeight(sig)
+
+	// Case 1: "@老王 这个报错怎么解决" -> raw 0.72 + (-0.38) = 0.34 < 0.50 -> suppressed.
+	res, scores, err := cl.TypeSafeDecisionScores(context.Background(), json.RawMessage(`{"当前消息":"@老王 这个报错怎么解决"}`), replyQuestions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p1 TurnPerception
+	if err := json.Unmarshal([]byte(res.Content), &p1); err != nil {
+		t.Fatal(err)
+	}
+	s1 := scores["reply"]
+	p1.ReplyConfidence = &s1
+	if !applyAddresseeDecisionGate(&p1, sig, weight) || p1.Reply == nil || *p1.Reply {
+		t.Fatalf("expected TypeSafe @other reply to be suppressed by weight, got %+v", p1)
+	}
+
+	// Case 2: "@老王 咱俩都不会，小助手帮看下" -> raw 0.93 + (-0.38) = 0.55 >= 0.50 -> allowed.
+	res, scores, err = cl.TypeSafeDecisionScores(context.Background(), json.RawMessage(`{"当前消息":"@老王 咱俩都不会，小助手帮看下"}`), replyQuestions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p2 TurnPerception
+	if err := json.Unmarshal([]byte(res.Content), &p2); err != nil {
+		t.Fatal(err)
+	}
+	s2 := scores["reply"]
+	p2.ReplyConfidence = &s2
+	if applyAddresseeDecisionGate(&p2, sig, weight) || p2.Reply == nil || !*p2.Reply {
+		t.Fatalf("expected high-confidence TypeSafe bot call to pass weight gate, got %+v", p2)
+	}
 }
 
 func TestTypeSafeInvalidDecision(t *testing.T) {

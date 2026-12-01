@@ -4,12 +4,24 @@ import (
 	"ai-bot/backend/internal/agent"
 	"ai-bot/backend/internal/qq"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"strings"
 	"time"
 )
+
+type qqTurnContext struct {
+	Text            string
+	RawContent      string
+	DisplayContent  string
+	MentionNames    map[string]string
+	Mentions        []qq.MentionTarget
+	HasQuote        bool
+	QuoteTargetRole string // bot | staff | member | self | unknown | ""
+	QuoteTargetName string
+}
 
 func parseQQTime(s string) *time.Time {
 	v, e := time.Parse(time.RFC3339, s)
@@ -18,29 +30,74 @@ func parseQQTime(s string) *time.Time {
 	}
 	return &v
 }
+
 func (a *App) qqContext(ctx context.Context, j inboxJob) (string, error) {
-	var raw []byte
-	if err := a.db.QueryRow(ctx, "SELECT raw_event FROM messages WHERE id=$1", j.MessageID).Scan(&raw); err != nil {
+	info, err := a.qqMessageContext(ctx, j, "")
+	if err != nil {
 		return "", err
 	}
+	return info.Text, nil
+}
+
+func (a *App) qqMessageContext(ctx context.Context, j inboxJob, currentSenderID string) (qqTurnContext, error) {
+	var raw, namesRaw []byte
+	var rawContent string
+	if err := a.db.QueryRow(ctx, "SELECT m.raw_event, COALESCE(m.content,''), message_mention_names(m, COALESCE(m.content,'')) FROM messages m WHERE m.id=$1", j.MessageID).Scan(&raw, &rawContent, &namesRaw); err != nil {
+		return qqTurnContext{}, err
+	}
+	out := qqTurnContext{
+		RawContent:     rawContent,
+		DisplayContent: j.Content,
+	}
+	if len(namesRaw) > 0 {
+		_ = json.Unmarshal(namesRaw, &out.MentionNames)
+	}
 	details := qq.DescribeEvent(raw)
+	out.Mentions = details.Mentions
+	out.HasQuote = details.Reference != "" || details.IsQuote
 	if details.Reference != "" {
-		var who, body string
-		var hidden bool
-		err := a.db.QueryRow(ctx, `SELECT CASE WHEN direction='outbound' THEN '机器人' ELSE COALESCE(NULLIF(sender_name,''),sender_id) END,content,NOT (`+visibleContextSQL+`) FROM messages m WHERE conversation_id=$1 AND qq_ref_idx=$2 AND id<>$3 ORDER BY created_at DESC LIMIT 1`, j.ConversationID, details.Reference, j.MessageID).Scan(&who, &body, &hidden)
+		var who, direction, eventType, quotedSenderID, body string
+		var quotedIsStaff, hidden bool
+		err := a.db.QueryRow(ctx, `SELECT
+			CASE WHEN m.direction='outbound' AND COALESCE(m.event_type,'')<>'HUMAN_REPLY' THEN '机器人' ELSE COALESCE(NULLIF(m.sender_name,''),NULLIF(m.sender_id,''),'') END,
+			m.direction, COALESCE(m.event_type,''), COALESCE(m.sender_id,''), COALESCE(cm.is_staff,false), COALESCE(m.content,''), NOT (`+visibleContextSQL+`)
+			FROM messages m
+			LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+			WHERE m.conversation_id=$1 AND m.qq_ref_idx=$2 AND m.id<>$3
+			ORDER BY m.created_at DESC LIMIT 1`, j.ConversationID, details.Reference, j.MessageID).Scan(&who, &direction, &eventType, &quotedSenderID, &quotedIsStaff, &body, &hidden)
 		switch {
 		case err == nil && hidden:
 			details.Elements = "引用内容不可用"
+			out.QuoteTargetRole = "unknown"
 		case err == nil:
 			if strings.TrimSpace(body) == "" {
 				body = details.Elements
 			}
 			details.Elements = fmt.Sprintf("%s：%s", who, body)
+			switch {
+			case direction == "outbound" && eventType != "HUMAN_REPLY":
+				out.QuoteTargetRole = "bot"
+				out.QuoteTargetName = "机器人"
+			case eventType == "HUMAN_REPLY" || quotedIsStaff:
+				out.QuoteTargetRole = "staff"
+				out.QuoteTargetName = who
+			case currentSenderID != "" && quotedSenderID != "" && quotedSenderID == currentSenderID:
+				out.QuoteTargetRole = "self"
+				out.QuoteTargetName = who
+			default:
+				out.QuoteTargetRole = "member"
+				out.QuoteTargetName = who
+			}
 		case !errors.Is(err, pgx.ErrNoRows):
-			return "", err
-		case details.Elements == "":
-			details.Elements = "未取得原文"
+			return qqTurnContext{}, err
+		default:
+			out.QuoteTargetRole = "unknown"
+			if details.Elements == "" {
+				details.Elements = "未取得原文"
+			}
 		}
+	} else if details.IsQuote {
+		out.QuoteTargetRole = "unknown"
 	}
 	parts := []string{j.Content}
 	if details.Elements != "" {
@@ -53,5 +110,6 @@ func (a *App) qqContext(ctx context.Context, j inboxJob) (string, error) {
 	if details.Extra != "" {
 		parts = append(parts, agent.TruncateRunes(details.Extra, 1600))
 	}
-	return strings.TrimSpace(strings.Join(parts, "\n")), nil
+	out.Text = strings.TrimSpace(strings.Join(parts, "\n"))
+	return out, nil
 }

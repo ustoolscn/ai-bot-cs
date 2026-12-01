@@ -92,3 +92,28 @@ func TestReferenceFallbackAndVoice(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestDescribeEventStructuredMentions(t *testing.T) {
+	raw := []byte(`{"d":{"content":"<@uB> <@bot2> 你好","mentions":[
+		{"member_openid":"uB","member_nickname":"老王","member_role":"member","bot":false,"is_you":false},
+		{"id":"bot2","username":"天气君","bot":true,"is_you":false},
+		{"id":"self-id","openid":"self-open","nickname":"小助手","bot":true,"is_you":true},
+		{"scope":"all"}
+	]}}`)
+	e := DescribeEvent(raw)
+	if len(e.Mentions) != 4 {
+		t.Fatalf("expected 4 structured mentions, got %+v", e.Mentions)
+	}
+	if e.Mentions[0].ID != "uB" || e.Mentions[0].Name != "老王" || e.Mentions[0].IsYou || e.Mentions[0].Bot {
+		t.Fatalf("unexpected member mention: %+v", e.Mentions[0])
+	}
+	if e.Mentions[1].ID != "bot2" || e.Mentions[1].Name != "天气君" || !e.Mentions[1].Bot || e.Mentions[1].IsYou {
+		t.Fatalf("unexpected other bot mention: %+v", e.Mentions[1])
+	}
+	if !e.Mentions[2].IsYou || len(e.Mentions[2].AllIDs) != 2 {
+		t.Fatalf("unexpected self mention: %+v", e.Mentions[2])
+	}
+	if e.Mentions[3].Scope != "all" {
+		t.Fatalf("unexpected scope mention: %+v", e.Mentions[3])
+	}
+}

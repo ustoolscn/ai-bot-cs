@@ -95,6 +95,17 @@ function mapMessageParts(value: unknown): MessageAttachment[] {
   if (!Array.isArray(parts)) return []
   return parts.filter((part): part is BackendMessagePart => Boolean(part) && typeof part === 'object' && ['image','voice'].includes((part as BackendMessagePart).type)).map(part => ({ type: part.type, waveUrl:part.waveUrl,transcript:part.transcript, text: part.text, filename: part.filename, contentType: part.contentType, sizeBytes: part.sizeBytes, width: part.width, height: part.height, previewUrl: part.previewUrl || part.url }))
 }
+function mapChatAttachments(value: unknown): MessageAttachment[] {
+  let parts = value
+  if (typeof parts === 'string') {
+    try { parts = JSON.parse(parts) }
+    catch { return [] }
+  }
+  if (!Array.isArray(parts)) return []
+  return parts
+    .filter((part): part is BackendMessagePart => Boolean(part) && typeof part === 'object' && ['image', 'voice', 'video', 'attachment'].includes((part as BackendMessagePart).type))
+    .map(part => ({ type: part.type, waveUrl: part.waveUrl, transcript: part.transcript, text: part.text, filename: part.filename, contentType: part.contentType, sizeBytes: part.sizeBytes, width: part.width, height: part.height, previewUrl: part.previewUrl || part.url }))
+}
 export function sanitizeServiceError(value?: string): string | undefined {
   if (!value) return undefined
   if (value.includes("invalid character '<' looking for beginning of value")) {
@@ -228,7 +239,18 @@ export const api = {
     save: (profile: Partial<ModelProfile>, apiKey = '') => request<{ id: string }>({ method: profile.id ? 'PUT' : 'POST', url: profile.id ? `/model-profiles/${profile.id}` : '/model-profiles', data: { name: profile.name, kind: profile.kind, provider: profile.provider || 'compatible', baseUrl: profile.baseUrl, apiKey, model: profile.model, dimension: profile.dimension, enabled: profile.status !== 'offline', isDefault: false, webSearchMode: profile.kind === 'chat' ? profile.webSearchMode || 'disabled' : 'disabled', reasoningEffort: profile.kind === 'chat' ? profile.reasoningEffort || 'default' : 'default', extraBody: profile.kind === 'chat' ? profile.extraBody || {} : {}, inputPricePerMillion: price(profile.inputPricePerMillion), outputPricePerMillion: price(profile.outputPricePerMillion), cacheReadPricePerMillion: price(profile.cacheReadPricePerMillion), cacheWritePricePerMillion: price(profile.cacheWritePricePerMillion), pricePerImage: profile.kind === 'image' ? price(profile.pricePerImage) : null, proxyId: profile.proxyId || null } }, { id: profile.id || `model-${Date.now()}` }),
     discover: (input: { provider: ModelProviderId; baseUrl?: string; apiKey?: string; profileId?: string; proxyId?: string }) => request<string[]>({ method: 'POST', url: '/model-profiles/discover', data: input, timeout: 30000 }),
     presets: () => request<ModelProviderPreset[]>({ url: '/model-provider-presets' }).then((list) => (Array.isArray(list) && list.length ? list : modelProviderPresets)).catch(() => modelProviderPresets),
-    test: (id: string, input: ModelTestInput) => request<ModelTestResult>({ method: 'POST', url: `/model-profiles/${id}/test`, data: input, timeout: 610000 }),
+    test: (id: string, input: ModelTestInput) => {
+      if (input.images?.length || input.mask) {
+        const data = new FormData()
+        data.set('input', input.input)
+        if (input.size) data.set('size', input.size)
+        if (input.quality) data.set('quality', input.quality)
+        for (const file of input.images || []) data.append('images', file)
+        if (input.mask) data.set('mask', input.mask)
+        return request<ModelTestResult>({ method: 'POST', url: `/model-profiles/${id}/test`, data, timeout: 610000 })
+      }
+      return request<ModelTestResult>({ method: 'POST', url: `/model-profiles/${id}/test`, data: input, timeout: 610000 })
+    },
   },
   conversations: {
     syncName: (id: string) => request<{ name: string }>({ method: 'POST', url: `/conversations/${id}/name/sync`, timeout: 45000 }),
@@ -237,7 +259,7 @@ export const api = {
     detail: (id: string) => request<BackendConversation & { knowledgeBaseIds: string[] }>({ url: `/conversations/${id}` }),
     chat: async (id: string, before?: string | null, limit = 50): Promise<ChatPage> => {
       const page = await request<{ items?: Array<Omit<ChatItem, 'attachments'> & { attachments?: unknown }>; nextBefore?: string | null }>({ url: `/conversations/${id}/chat`, params: { before: before || undefined, limit } }, before ? { items: [], nextBefore: null } : mockChat(id))
-      const items = (page.items || []).map(item => { rememberMentionNames(item.mentionNames); return { ...item, content: item.content || '', attachments: mapMessageParts(item.attachments) } })
+      const items = (page.items || []).map(item => { rememberMentionNames(item.mentionNames); return { ...item, content: item.content || '', attachments: mapChatAttachments(item.attachments) } })
       return { items, nextBefore: page.nextBefore ?? null }
     },
     sendText: (id: string, text: string, target?: { reply?: string; reference?: string }) => request<unknown>({ method: 'POST', url: `/conversations/${id}/delivery/send`, data: { kind: 'text', text, title: '', description: '', url: '', picture: '', keyboard: '', reference: target?.reference || '', event: '', reply: target?.reply || '', asset: '', seconds: 10, privateReply: false, wakeup: false } }),

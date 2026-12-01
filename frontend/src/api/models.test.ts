@@ -41,4 +41,20 @@ describe('model test contract', () => {
     vi.mocked(request).mockResolvedValue([{ id: 'chat-id', name: 'Responses 模型', kind: 'chat', baseUrl: 'https://example.com/v1', model: 'gpt-test', enabled: true, isDefault: false, hasApiKey: true, webSearchMode: 'responses', reasoningEffort: 'high', extraBody: {} }])
     await expect(api.models.list()).resolves.toEqual([expect.objectContaining({ id: 'chat-id', webSearchMode: 'responses', reasoningEffort: 'high' })])
   })
+
+  it('sends multipart FormData when testing image-to-image with reference images and mask', async () => {
+    const result = { kind: 'image' as const, model: 'gpt-image-2.6-flare', imageUrl: 'data:image/png;base64,abc', latencyMs: 500, endpoint: '/images/edits', referenceCount: 1, usedMask: true }
+    vi.mocked(request).mockResolvedValue(result)
+    const refFile = new File(['png-bytes'], 'ref.png', { type: 'image/png' })
+    const maskFile = new File(['mask-bytes'], 'mask.png', { type: 'image/png' })
+
+    await expect(api.models.test('img-id', { input: '把背景换成海边', images: [refFile], mask: maskFile })).resolves.toEqual(result)
+    const call = vi.mocked(request).mock.calls[0]?.[0]
+    expect(call?.url).toBe('/model-profiles/img-id/test')
+    expect(call?.data).toBeInstanceOf(FormData)
+    const fd = call?.data as FormData
+    expect(fd.get('input')).toBe('把背景换成海边')
+    expect(fd.getAll('images')).toHaveLength(1)
+    expect(fd.get('mask')).toBeTruthy()
+  })
 })

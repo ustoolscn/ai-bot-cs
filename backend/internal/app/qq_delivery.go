@@ -63,30 +63,44 @@ func (a *App) qqUpload(c *gin.Context) {
 		fail(c, 400, "file", "读取文件失败")
 		return
 	}
+	var cachedPart domain.ContentPart
+	hasImagePart := false
+	if in.Kind == 1 {
+		part := domain.ContentPart{Type: "image", Filename: in.Name, SizeBytes: size}
+		if httpsLink(in.URL) {
+			part.URL = in.URL
+		}
+		if reader != nil && size <= maxInboundImageSize {
+			data, e := io.ReadAll(io.NewSectionReader(reader, 0, size))
+			if e != nil {
+				fail(c, 400, "file", "读取图片失败")
+				return
+			}
+			part.ContentType = http.DetectContentType(data)
+			if ext := imageExtension(part.ContentType); ext != "" {
+				part.StorageKey, err = a.images.Save(ctx, "upload"+ext, data)
+				if err != nil {
+					fail(c, 500, "storage", "保存图片失败")
+					return
+				}
+			}
+		} else if reader == nil && httpsLink(in.URL) {
+			if data, ct, ext, dlErr := downloadImage(ctx, a.imageClient(), in.URL); dlErr == nil {
+				if key, saveErr := a.images.Save(ctx, "upload"+ext, data); saveErr == nil {
+					part.ContentType = ct
+					part.StorageKey = key
+					part.SizeBytes = int64(len(data))
+				}
+			}
+		}
+		cachedPart = part
+		hasImagePart = true
+	}
 	var directID string
 	if in.Direct {
 		parts := make([]domain.ContentPart, 0, 1)
-		if in.Kind == 1 {
-			part := domain.ContentPart{Type: "image", Filename: in.Name, SizeBytes: size}
-			if httpsLink(in.URL) {
-				part.URL = in.URL
-			}
-			if reader != nil && size <= maxInboundImageSize {
-				data, e := io.ReadAll(io.NewSectionReader(reader, 0, size))
-				if e != nil {
-					fail(c, 400, "file", "读取图片失败")
-					return
-				}
-				part.ContentType = http.DetectContentType(data)
-				if ext := imageExtension(part.ContentType); ext != "" {
-					part.StorageKey, err = a.images.Save(ctx, "upload"+ext, data)
-					if err != nil {
-						fail(c, 500, "storage", "保存图片失败")
-						return
-					}
-				}
-			}
-			parts = append(parts, part)
+		if hasImagePart {
+			parts = append(parts, cachedPart)
 		}
 		err = a.db.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,sender_id,sender_name,content,parts,status) SELECT 'qq',bot_id,id,'outbound','QQ_MEDIA_SEND',$2,$3,$4,$5,'processing' FROM conversations WHERE id=$1 RETURNING id::text`, id, c.GetString("userId"), c.GetString("username"), in.Name, parts).Scan(&directID)
 		if err != nil {
@@ -118,7 +132,7 @@ func (a *App) qqUpload(c *gin.Context) {
 	}
 	defer tx.Rollback(ctx)
 	if media.FileInfo != "" {
-		_, err = tx.Exec(ctx, `INSERT INTO qq_media_assets(conversation_id,filename,file_uuid,file_info,raw_url,expires_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $6::int>0 THEN now()+$6*interval '1 second' END)`, id, in.Name, media.FileUUID, media.FileInfo, media.RawURL, media.TTL)
+		_, err = tx.Exec(ctx, `INSERT INTO qq_media_assets(conversation_id,filename,file_uuid,file_info,raw_url,expires_at,media_kind,content_type,storage_key,size_bytes) VALUES($1,$2,$3,$4,$5,CASE WHEN $6::int>0 THEN now()+$6*interval '1 second' END,$7,$8,$9,$10)`, id, in.Name, media.FileUUID, media.FileInfo, media.RawURL, media.TTL, in.Kind, cachedPart.ContentType, cachedPart.StorageKey, cachedPart.SizeBytes)
 	}
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(c, 500, "database_error", "QQ 已处理，保存回执失败")
@@ -272,10 +286,14 @@ func (a *App) qqQueue(c *gin.Context) {
 		}
 		p["message_reference"] = gin.H{"message_id": index}
 	}
+	var parts []domain.ContentPart
+	var assetFilename string
 	if in.Kind == "media" {
-		var file string
+		var file, rawURL, contentType, storageKey string
+		var mediaKind int
+		var sizeBytes int64
 		var expires *time.Time
-		err = tx.QueryRow(ctx, `SELECT file_info,expires_at FROM qq_media_assets WHERE id=$1 AND conversation_id=$2 AND (expires_at IS NULL OR expires_at>now())`, in.Asset, id).Scan(&file, &expires)
+		err = tx.QueryRow(ctx, `SELECT file_info,expires_at,filename,raw_url,media_kind,content_type,storage_key,size_bytes FROM qq_media_assets WHERE id=$1 AND conversation_id=$2 AND (expires_at IS NULL OR expires_at>now())`, in.Asset, id).Scan(&file, &expires, &assetFilename, &rawURL, &mediaKind, &contentType, &storageKey, &sizeBytes)
 		if err != nil {
 			fail(c, 400, "media", "素材不存在或已过期")
 			return
@@ -284,16 +302,43 @@ func (a *App) qqQueue(c *gin.Context) {
 			deadline = expires
 		}
 		p["media"] = gin.H{"file_info": file}
+		lowerName := strings.ToLower(assetFilename)
+		isImg := mediaKind == 1 || strings.HasPrefix(strings.ToLower(contentType), "image/") || strings.HasSuffix(lowerName, ".png") || strings.HasSuffix(lowerName, ".jpg") || strings.HasSuffix(lowerName, ".jpeg") || strings.HasSuffix(lowerName, ".gif") || strings.HasSuffix(lowerName, ".webp")
+		if isImg {
+			part := domain.ContentPart{Type: "image", Filename: assetFilename, ContentType: contentType, StorageKey: storageKey, SizeBytes: sizeBytes}
+			if httpsLink(rawURL) {
+				part.URL = rawURL
+			}
+			parts = []domain.ContentPart{part}
+		} else if mediaKind == 2 || strings.HasSuffix(lowerName, ".mp4") {
+			part := domain.ContentPart{Type: "video", Filename: assetFilename, ContentType: contentType, StorageKey: storageKey, SizeBytes: sizeBytes}
+			if httpsLink(rawURL) {
+				part.URL = rawURL
+			}
+			parts = []domain.ContentPart{part}
+		} else if assetFilename != "" {
+			part := domain.ContentPart{Type: "attachment", Filename: assetFilename, ContentType: contentType, SizeBytes: sizeBytes}
+			if httpsLink(rawURL) {
+				part.URL = rawURL
+			}
+			parts = []domain.ContentPart{part}
+		}
 	}
 	label := in.Text
 	if label == "" {
 		label = in.Title
 	}
+	if label == "" && in.Kind == "media" && assetFilename != "" {
+		label = assetFilename
+	}
 	if label == "" {
 		label = in.Kind
 	}
+	if parts == nil {
+		parts = []domain.ContentPart{}
+	}
 	var out string
-	err = tx.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,content,status,reply_to_message_id,reply_deadline,qq_send_payload,sender_id,sender_name) VALUES('qq',$1,$2,'outbound','QQ_ADMIN_SEND',$3,'pending',$4,$5,$6,$7,$8) RETURNING id::text`, bot, id, label, nullString(reply), deadline, p, c.GetString("userId"), c.GetString("username")).Scan(&out)
+	err = tx.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,content,parts,status,reply_to_message_id,reply_deadline,qq_send_payload,sender_id,sender_name) VALUES('qq',$1,$2,'outbound','QQ_ADMIN_SEND',$3,$4,'pending',$5,$6,$7,$8,$9) RETURNING id::text`, bot, id, label, parts, nullString(reply), deadline, p, c.GetString("userId"), c.GetString("username")).Scan(&out)
 	if err == nil {
 		_, err = tx.Exec(ctx, "INSERT INTO outbox_tasks(message_id,msg_seq) VALUES($1,$2)", out, seq)
 	}

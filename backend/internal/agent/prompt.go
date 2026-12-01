@@ -54,6 +54,7 @@ type PromptInput struct {
 	Skills             []SkillPrompt
 	ToolsAvailable     bool
 	WebSearchAvailable bool
+	ContextImageCount  int
 }
 
 // BuildSystemPrompt assembles a clean two-part system prompt:
@@ -131,6 +132,9 @@ func BuildSystemPrompt(in PromptInput) []string {
 			p2.WriteString("（平台官方客服/管理员）")
 		}
 		p2.WriteString("。")
+	}
+	if in.ContextImageCount > 0 {
+		fmt.Fprintf(&p2, "\n- 对话图片上下文：本轮附带了最近 24 小时内的 %d 张会话图片（编号 img_1～img_%d），可直接查看其内容；如需基于其中某张或某几张图片进行图生图、改图、合成或局部重绘，请调用 generate_image 并在 reference_images / mask_image 中传入对应编号。", in.ContextImageCount, in.ContextImageCount)
 	}
 
 	if dn := strings.TrimSpace(in.DirectorNotes); dn != "" {

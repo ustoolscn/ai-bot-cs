@@ -20,9 +20,16 @@
               <div class="feed-bubble">
                 <MsgText v-if="m.content" :text="m.content" :names="m.mentionNames" />
                 <div v-if="images(m).length" class="feed-images">
-                  <el-image v-for="(img, k) in images(m)" :key="k" :src="img.previewUrl" :preview-src-list="images(m).map(x => x.previewUrl!)" :initial-index="k" fit="cover" preview-teleported />
+                  <el-image v-for="(img, k) in images(m)" :key="img.previewUrl || k" :src="img.previewUrl" :preview-src-list="images(m).map(x => x.previewUrl!)" :initial-index="k" fit="cover" preview-teleported>
+                    <template #placeholder><div class="feed-img-fallback"><el-icon class="is-loading"><Loading /></el-icon><span>加载中</span></div></template>
+                    <template #error><div class="feed-img-fallback is-error"><el-icon><Picture /></el-icon><span>图片加载失败</span></div></template>
+                  </el-image>
                 </div>
-                <span v-for="(f, k) in files(m)" :key="'f' + k" class="feed-file"><el-icon><Document /></el-icon>{{ f.filename || f.transcript || '附件' }}</span>
+                <div v-for="(v, k) in voices(m)" :key="'v' + k" class="feed-voice">
+                  <audio v-if="v.waveUrl" controls preload="none" :src="v.waveUrl" />
+                  <span v-if="v.transcript">{{ v.transcript }}</span>
+                </div>
+                <span v-for="(f, k) in files(m)" :key="'f' + k" class="feed-file"><el-icon><Document /></el-icon>{{ f.filename || f.transcript || (f.type === 'image' ? '图片附件（暂不可预览）' : '附件') }}</span>
               </div>
               <span v-if="m.status === 'failed'" class="feed-state is-failed" :title="m.error"><el-icon><WarningFilled /></el-icon>发送失败{{ m.error ? '：' + friendly(m.error) : '' }}</span>
               <span v-else-if="m.direction === 'outbound' && (m.status === 'pending' || m.status === 'processing')" class="feed-state"><el-icon class="is-loading"><Loading /></el-icon>发送中</span>
@@ -117,7 +124,8 @@ function tagsOf(m: ChatItem) {
   return k ? [k] : []
 }
 const images = (m: ChatItem) => m.attachments.filter((a: MessageAttachment) => a.type === 'image' && a.previewUrl)
-const files = (m: ChatItem) => m.attachments.filter((a: MessageAttachment) => !(a.type === 'image' && a.previewUrl))
+const voices = (m: ChatItem) => m.attachments.filter((a: MessageAttachment) => a.type === 'voice')
+const files = (m: ChatItem) => m.attachments.filter((a: MessageAttachment) => !(a.type === 'image' && a.previewUrl) && a.type !== 'voice')
 const friendly = (v: string) => v.replace(/^[a-z_]+:\s*/, '')
 
 // 两条消息间隔超过 5 分钟才插一条时间
@@ -266,7 +274,11 @@ useAdminEvents(['messages', 'outbox_tasks', 'handoffs'], refreshLatest)
 .feed-row.target .feed-bubble { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .feed-quote { overflow: hidden; max-width: 100%; padding: 2px 8px; border-left: 2px solid var(--line-strong); color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .feed-images { display: flex; flex-wrap: wrap; gap: 6px; }
-.feed-images .el-image { width: 160px; max-height: 200px; border-radius: var(--radius-sm); cursor: zoom-in; }
+.feed-images .el-image { width: 160px; min-height: 112px; max-height: 220px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-3); cursor: zoom-in; }
+.feed-img-fallback { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 100%; height: 100%; min-height: 112px; color: var(--muted); font-size: 12px; }
+.feed-img-fallback.is-error { color: var(--warning); }
+.feed-voice { display: flex; flex-direction: column; gap: 4px; }
+.feed-voice audio { max-width: 240px; height: 34px; }
 .feed-file { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 13px; }
 .feed-state { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
 .feed-state.is-failed { color: var(--danger); }

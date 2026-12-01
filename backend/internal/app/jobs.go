@@ -85,6 +85,8 @@ func (a *App) runJob(ctx context.Context, j agentJob) error {
 	var err error
 	str := func(k string) string { v, _ := j.Payload[k].(string); return v }
 	switch j.Kind {
+	case "cache_message_images":
+		err = a.cacheMessageImages(ctx, str("messageId"))
 	case "qq_group_identity":
 		err = a.refreshMissingGroupInfo(ctx, str("conversationId"))
 	case "qq_interaction_ack":
@@ -155,8 +157,9 @@ func (a *App) auxJSONWithQuestions(ctx context.Context, s agent.Settings, fallba
 	defer cancel()
 	started := time.Now()
 	var res domain.ChatResult
+	var typeSafeScores map[string]float64
 	if cl.Provider == "typesafe" {
-		res, err = cl.TypeSafeDecision(cctx, json.RawMessage(user), questions)
+		res, typeSafeScores, err = cl.TypeSafeDecisionScores(cctx, json.RawMessage(user), questions)
 	} else {
 		res, err = cl.ChatWith(cctx, []domain.ChatMessage{{Role: "system", Content: system}, {Role: "user", Content: user, Parts: images}}, domain.ChatOptions{DisableWebSearch: true})
 	}
@@ -168,7 +171,16 @@ func (a *App) auxJSONWithQuestions(ctx context.Context, s agent.Settings, fallba
 	if raw == "" {
 		return fmt.Errorf("辅助模型未返回 JSON")
 	}
-	return json.Unmarshal([]byte(raw), out)
+	if err := json.Unmarshal([]byte(raw), out); err != nil {
+		return err
+	}
+	if p, ok := out.(*TurnPerception); ok && len(typeSafeScores) > 0 {
+		if score, exists := typeSafeScores["reply"]; exists {
+			s := score
+			p.ReplyConfidence = &s
+		}
+	}
+	return nil
 }
 
 func (a *App) auxText(ctx context.Context, s agent.Settings, fallbackProfile, kind, system, user string) (string, error) {

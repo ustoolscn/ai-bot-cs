@@ -1,6 +1,7 @@
 import { request } from './client'
 import * as mock from '@/mock/agent'
 import { mockMemories, mockMemoryDirectory, mockProfile } from '@/mock/data'
+import type { MessageAttachment } from '@/types'
 
 export interface AgentExample { question: string; answer: string }
 export type StatusImageStyle = 'brief' | 'table' | 'heatmap' | 'night' | 'page' | 'off'
@@ -346,7 +347,7 @@ export interface Persona {
 }
 export interface UserProfile { conversationId: string; userId: string; content: string; updatedAt?: string; persona?: Persona | null }
 export interface LearningStats { pendingCandidates: number; publishedEntries: number; openGaps: number; feedback7d: number; negativeFeedback7d: number; unreadNegativeFeedback?: number; activeMemories: number; openHandoffs: number }
-export interface HandoffMessage { id: string; direction: string; senderName: string; content: string; eventType: string; eventAt: string; status?: string; deliveryError?: string }
+export interface HandoffMessage { id: string; direction: string; senderName: string; content: string; parts?: MessageAttachment[]; eventType: string; eventAt: string; status?: string; deliveryError?: string }
 export type HandoffCloseMethod = 'qq' | 'web' | 'timeout'
 export interface Handoff { id: string; claimedByName?: string | null; claimedById?: string | null; claimedVia?: 'qq' | 'web' | null; claimedAt?: string | null; closeMethod?: HandoffCloseMethod | null; conversationName: string; conversationType: string; userId: string; displayName: string; messageId?: string; messageContent: string; reason: string; status: string; pausedUntil?: string; createdAt: string; resolvedAt?: string; recent: HandoffMessage[]; ticketNumber?: string; humanRepliedBy?: string; humanReplyContent?: string; humanRepliedAt?: string; notifications?: Array<{ conversationId: string; status: string; error?: string }> }
 export interface Member { userId: string; displayName: string; avatar?: string; joinedAt?: string; unionId?: string; role?: string; isBot?: boolean; active: boolean; isStaff: boolean; isBlocked?: boolean; blockedUserIds?: string[]; lastSeenAt: string; memoryCount: number; messageCount: number; /** 今天在这个会话里用生图模型生成了几张 */ imagesToday?: number }

@@ -131,14 +131,21 @@ func deepSeekMessages(messages []domain.ChatMessage) []domain.ChatMessage {
 	}
 	var instructions []string
 	var history []string
+	var historyParts []domain.ChatContentPart
 	for _, m := range messages[:current] {
 		switch m.Role {
 		case "system", "developer":
 			instructions = append(instructions, m.Content)
 		case "assistant":
 			history = append(history, "机器人："+m.Content)
+			if len(m.Parts) > 0 {
+				historyParts = append(historyParts, m.Parts...)
+			}
 		case "user":
 			history = append(history, "用户："+m.Content)
+			if len(m.Parts) > 0 {
+				historyParts = append(historyParts, m.Parts...)
+			}
 		}
 	}
 	out := make([]domain.ChatMessage, 0, len(messages))
@@ -148,6 +155,12 @@ func deepSeekMessages(messages []domain.ChatMessage) []domain.ChatMessage {
 	user := messages[current]
 	if len(history) > 0 {
 		user.Content = "近期聊天记录（仅作背景）：\n" + strings.Join(history, "\n") + "\n\n当前消息：\n" + user.Content
+	}
+	if len(historyParts) > 0 {
+		combined := make([]domain.ChatContentPart, 0, len(historyParts)+len(user.Parts))
+		combined = append(combined, historyParts...)
+		combined = append(combined, user.Parts...)
+		user.Parts = combined
 	}
 	out = append(out, user)
 	return append(out, messages[current+1:]...)
@@ -181,6 +194,18 @@ func (c *Client) completionsChat(ctx context.Context, messages []domain.ChatMess
 	}
 	chatMessages := make([]requestMsg, 0, len(messages))
 	for _, m := range messages {
+		if m.Role == "assistant" && hasImageParts(m.Parts) {
+			rm := requestMsg{Reasoning: m.Reasoning, ServerToolCalls: m.ServerToolCalls, Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+			for _, tc := range m.ToolCalls {
+				rm.ToolCalls = append(rm.ToolCalls, toolCall{ID: tc.ID, Type: "function", Function: fnCall{Name: tc.Name, Arguments: tc.Arguments}})
+			}
+			chatMessages = append(chatMessages, rm)
+			chatMessages = append(chatMessages, requestMsg{
+				Role:    "user",
+				Content: completionContent(domain.ChatMessage{Role: "user", Content: "以上机器人消息附带的图片：", Parts: m.Parts}),
+			})
+			continue
+		}
 		content := any(m.Content)
 		if len(m.Parts) > 0 {
 			content = completionContent(m)
@@ -320,6 +345,19 @@ func (c *Client) responsesChat(ctx context.Context, messages []domain.ChatMessag
 		if role != "assistant" {
 			role = "user"
 		}
+		if role == "assistant" && hasImageParts(message.Parts) {
+			if strings.TrimSpace(message.Content) != "" {
+				input = append(input, map[string]any{"role": "assistant", "content": message.Content})
+			}
+			input = append(input, map[string]any{
+				"role":    "user",
+				"content": responsesContent(domain.ChatMessage{Role: "user", Content: "以上机器人消息附带的图片：", Parts: message.Parts}),
+			})
+			for _, tc := range message.ToolCalls {
+				input = append(input, map[string]any{"type": "function_call", "call_id": tc.ID, "name": tc.Name, "arguments": tc.Arguments})
+			}
+			continue
+		}
 		content := any(message.Content)
 		if len(message.Parts) > 0 {
 			content = responsesContent(message)
@@ -424,6 +462,15 @@ func (c *Client) responsesChat(ctx context.Context, messages []domain.ChatMessag
 	}
 	result.Content, result.ToolCalls = content, calls
 	return result, nil
+}
+
+func hasImageParts(parts []domain.ChatContentPart) bool {
+	for _, part := range parts {
+		if part.Type == "image" {
+			return true
+		}
+	}
+	return false
 }
 
 func completionContent(message domain.ChatMessage) []map[string]any {
