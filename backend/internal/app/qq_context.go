@@ -107,9 +107,44 @@ func (a *App) qqMessageContext(ctx context.Context, j inboxJob, currentSenderID 
 		}
 		parts = append(parts, label+"："+agent.TruncateRunes(details.Elements, 4000))
 	}
-	if details.Extra != "" {
-		parts = append(parts, agent.TruncateRunes(details.Extra, 1600))
+	if extra := dedupeMentionExtra(j.Content, details.Mentions, details.Extra); extra != "" {
+		parts = append(parts, agent.TruncateRunes(extra, 1600))
 	}
 	out.Text = strings.TrimSpace(strings.Join(parts, "\n"))
 	return out, nil
+}
+
+// dedupeMentionExtra drops redundant "@name" annotations when display_mentions already rendered
+// that mention in the visible message body, keeping only stripped mentions or special markers.
+func dedupeMentionExtra(display string, mentions []qq.MentionTarget, fallback string) string {
+	if len(mentions) == 0 {
+		return strings.TrimSpace(fallback)
+	}
+	lowerDisplay := strings.ToLower(display)
+	var extra []string
+	for _, m := range mentions {
+		if m.Scope == "all" {
+			if !strings.Contains(lowerDisplay, "@全体成员") && !strings.Contains(lowerDisplay, "@所有人") && !strings.Contains(lowerDisplay, "@all") {
+				extra = append(extra, "@全体成员")
+			}
+			continue
+		}
+		name := strings.TrimSpace(m.Name)
+		if name == "" {
+			name = strings.TrimSpace(m.ID)
+		}
+		if name == "" {
+			continue
+		}
+		alreadyVisible := strings.Contains(lowerDisplay, "@"+strings.ToLower(name))
+		if alreadyVisible && !m.Bot {
+			continue
+		}
+		label := name
+		if m.Bot {
+			label += "（机器人）"
+		}
+		extra = append(extra, strings.TrimSpace("@"+label+" "+m.Role))
+	}
+	return strings.Join(extra, " ")
 }

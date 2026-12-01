@@ -53,15 +53,19 @@ type addresseeInput struct {
 	SenderName  string
 	SelfNames   []string
 	MemberNames []string
+	StaffIDs    []string
+	StaffNames  []string
 }
 
 type addresseeSignals struct {
 	MentionsBot            bool
+	MentionsStaff          bool
 	MentionsOther          bool
 	StructuredOtherMention bool
 	LeadingMentionOther    bool
 	MentionsOtherBot       bool
 	MentionsAll            bool
+	MentionedStaff         []string
 	MentionedOthers        []string
 	MentionedOtherBots     []string
 	HasQuote               bool
@@ -76,6 +80,54 @@ type addresseeWeightResult struct {
 	Summary            string
 	ShortTag           string
 	Reasons            []string
+}
+
+func isStaffRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner", "admin", "staff":
+		return true
+	}
+	return false
+}
+
+func anyIDInSet(ids []string, set map[string]bool) bool {
+	for _, id := range ids {
+		if set[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func segmentHasNonMentionText(seg qqTurnContext) bool {
+	if strings.TrimSpace(seg.RawContent) == "" && strings.TrimSpace(seg.DisplayContent) == "" {
+		return false
+	}
+	// Strip structured <@id> tags first; if meaningful text remains, this segment carries body text.
+	cleaned := qqMentionTagRe.ReplaceAllString(seg.RawContent, "")
+	if strings.TrimFunc(cleaned, isMentionSeparator) != "" {
+		// Still guard against plain-text-only "@name" lines without body text.
+		if !strings.Contains(seg.RawContent, "<@") {
+			return plainTextHasNonMentionBody(firstNonEmpty(seg.DisplayContent, seg.RawContent))
+		}
+		return true
+	}
+	return false
+}
+
+func plainTextHasNonMentionBody(text string) bool {
+	fields := strings.FieldsFunc(text, isMentionSeparator)
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		if strings.HasPrefix(f, "@") && len(f) > 1 {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func analyzeAddressee(in addresseeInput) addresseeSignals {
@@ -100,6 +152,31 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 		return utf8.RuneCountInString(selfNameList[i]) > utf8.RuneCountInString(selfNameList[j])
 	})
 
+	staffIDs := make(map[string]bool)
+	for _, id := range in.StaffIDs {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			staffIDs[id] = true
+		}
+	}
+	staffNameSet := make(map[string]bool)
+	var staffNameList []string
+	addStaffName := func(n string) {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			return
+		}
+		lower := strings.ToLower(n)
+		if selfNames[lower] || staffNameSet[lower] {
+			return
+		}
+		staffNameSet[lower] = true
+		staffNameList = append(staffNameList, n)
+	}
+	for _, n := range in.StaffNames {
+		addStaffName(n)
+	}
+
 	memberSeen := make(map[string]bool)
 	var knownMembers []string
 	for _, n := range in.MemberNames {
@@ -108,7 +185,7 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 			continue
 		}
 		lower := strings.ToLower(n)
-		if selfNames[lower] || memberSeen[lower] {
+		if selfNames[lower] || staffNameSet[lower] || memberSeen[lower] {
 			continue
 		}
 		memberSeen[lower] = true
@@ -130,58 +207,124 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 			sig.MentionedOtherBots = append(sig.MentionedOtherBots, name)
 		}
 	}
+	addStaff := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			name = "群主/人工客服"
+		}
+		if !slices.Contains(sig.MentionedStaff, name) {
+			sig.MentionedStaff = append(sig.MentionedStaff, name)
+		}
+	}
 
-	// Pass 1: detect whether any segment explicitly marks is_you=true, collect bot IDs and ignored (bot/sender) names.
+	// Pass 1: detect whether any segment mentions the bot (explicit is_you or self-named bot),
+	// collect bot/staff IDs and ignored (sender) names.
 	botIDs := make(map[string]bool)
-	ignoredNames := make(map[string]bool)
-	var ignoredNameList []string
-	addIgnoredName := func(n string) {
+	botAliasSet := make(map[string]bool)
+	var botNameList []string
+	addBotName := func(n string) {
 		n = strings.TrimSpace(n)
 		if n == "" {
 			return
 		}
 		lower := strings.ToLower(n)
-		if !ignoredNames[lower] {
-			ignoredNames[lower] = true
-			ignoredNameList = append(ignoredNameList, n)
+		if !botAliasSet[lower] {
+			botAliasSet[lower] = true
+			botNameList = append(botNameList, n)
 		}
 	}
 	for _, n := range selfNameList {
-		addIgnoredName(n)
+		addBotName(n)
 	}
-	addIgnoredName(in.SenderName)
+
+	senderIgnoredSet := make(map[string]bool)
+	var senderIgnoredList []string
+	addSenderIgnored := func(n string) {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			return
+		}
+		lower := strings.ToLower(n)
+		if botAliasSet[lower] || senderIgnoredSet[lower] {
+			return
+		}
+		senderIgnoredSet[lower] = true
+		senderIgnoredList = append(senderIgnoredList, n)
+	}
+	addSenderIgnored(in.SenderName)
+
+	resolveMentionName := func(mName, mID string, allIDs []string, mentionNames map[string]string) string {
+		if name := strings.TrimSpace(mName); name != "" {
+			return name
+		}
+		for _, id := range allIDs {
+			if resolved := strings.TrimSpace(mentionNames[id]); resolved != "" {
+				return resolved
+			}
+		}
+		return strings.TrimSpace(mID)
+	}
+
 	for _, seg := range in.Segments {
 		for _, m := range seg.Mentions {
-			if m.IsYou {
+			resolvedName := resolveMentionName(m.Name, "", m.AllIDs, seg.MentionNames)
+			matchesSelfBot := m.Bot && resolvedName != "" && selfNames[strings.ToLower(resolvedName)]
+			if m.IsYou || matchesSelfBot {
 				sig.MentionsBot = true
 				for _, id := range m.AllIDs {
 					botIDs[id] = true
-					addIgnoredName(seg.MentionNames[id])
+					addBotName(seg.MentionNames[id])
 				}
-				addIgnoredName(m.Name)
+				addBotName(m.Name)
 			} else if in.SenderID != "" && slices.Contains(m.AllIDs, in.SenderID) {
-				addIgnoredName(m.Name)
+				addSenderIgnored(m.Name)
 				for _, id := range m.AllIDs {
-					addIgnoredName(seg.MentionNames[id])
+					addSenderIgnored(seg.MentionNames[id])
 				}
+			} else if !m.Bot && isStaffRole(m.Role) {
+				for _, id := range m.AllIDs {
+					staffIDs[id] = true
+					addStaffName(seg.MentionNames[id])
+				}
+				addStaffName(m.Name)
 			}
 		}
 		if in.SenderID != "" {
-			addIgnoredName(seg.MentionNames[in.SenderID])
+			addSenderIgnored(seg.MentionNames[in.SenderID])
 		}
 	}
-	sort.Slice(ignoredNameList, func(i, j int) bool {
-		return utf8.RuneCountInString(ignoredNameList[i]) > utf8.RuneCountInString(ignoredNameList[j])
+	sort.Slice(botNameList, func(i, j int) bool {
+		return utf8.RuneCountInString(botNameList[i]) > utf8.RuneCountInString(botNameList[j])
 	})
+	sort.Slice(senderIgnoredList, func(i, j int) bool {
+		return utf8.RuneCountInString(senderIgnoredList[i]) > utf8.RuneCountInString(senderIgnoredList[j])
+	})
+	sort.Slice(staffNameList, func(i, j int) bool {
+		return utf8.RuneCountInString(staffNameList[i]) > utf8.RuneCountInString(staffNameList[j])
+	})
+	// Exclude any newly discovered staff names from ordinary knownMembers.
+	if len(staffNameSet) > 0 && len(knownMembers) > 0 {
+		filtered := knownMembers[:0]
+		for _, n := range knownMembers {
+			if !staffNameSet[strings.ToLower(n)] {
+				filtered = append(filtered, n)
+			}
+		}
+		knownMembers = filtered
+	}
 
 	// Pass 2: inspect structured QQ mentions, raw <@openid> tags, plain-text @mentions, and quote targets.
+	hasPriorBodyText := false
 	for _, seg := range in.Segments {
+		allowLeading := !hasPriorBodyText
 		otherIDs := make(map[string]bool)
 		otherNames := make(map[string]bool)
+		staffSegIDs := make(map[string]bool)
+		staffSegNames := make(map[string]bool)
 		segMentionsOther := false
 
 		for _, m := range seg.Mentions {
-			if m.IsYou {
+			if m.IsYou || anyIDInSet(m.AllIDs, botIDs) {
 				continue
 			}
 			if m.Scope == "all" {
@@ -191,17 +334,18 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 			if in.SenderID != "" && slices.Contains(m.AllIDs, in.SenderID) {
 				continue
 			}
-			name := strings.TrimSpace(m.Name)
-			if name == "" {
+			name := resolveMentionName(m.Name, m.ID, m.AllIDs, seg.MentionNames)
+			isStaff := !m.Bot && (isStaffRole(m.Role) || anyIDInSet(m.AllIDs, staffIDs) || (name != "" && staffNameSet[strings.ToLower(name)]))
+			if isStaff {
+				sig.MentionsStaff = true
+				addStaff(name)
 				for _, id := range m.AllIDs {
-					if resolved := strings.TrimSpace(seg.MentionNames[id]); resolved != "" {
-						name = resolved
-						break
-					}
+					staffSegIDs[id] = true
 				}
-			}
-			if name == "" {
-				name = m.ID
+				if name != "" {
+					staffSegNames[strings.ToLower(name)] = true
+				}
+				continue
 			}
 			sig.MentionsOther = true
 			sig.StructuredOtherMention = true
@@ -223,7 +367,17 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 		rawHasOtherTag := false
 		for _, loc := range rawMatches {
 			id := seg.RawContent[loc[2]:loc[3]]
-			if botIDs[id] || (in.SenderID != "" && id == in.SenderID) {
+			if botIDs[id] || staffSegIDs[id] || (in.SenderID != "" && id == in.SenderID) {
+				continue
+			}
+			resolvedName := strings.TrimSpace(seg.MentionNames[id])
+			if staffIDs[id] || (resolvedName != "" && staffNameSet[strings.ToLower(resolvedName)]) {
+				sig.MentionsStaff = true
+				addStaff(resolvedName)
+				staffSegIDs[id] = true
+				if resolvedName != "" {
+					staffSegNames[strings.ToLower(resolvedName)] = true
+				}
 				continue
 			}
 			// When the bot itself is mentioned via GROUP_AT_MESSAGE_CREATE without d.mentions,
@@ -238,7 +392,7 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 				sig.MentionsOther = true
 				sig.StructuredOtherMention = true
 				segMentionsOther = true
-				name := strings.TrimSpace(seg.MentionNames[id])
+				name := resolvedName
 				if name == "" {
 					name = "群成员"
 				}
@@ -247,7 +401,7 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 			}
 		}
 
-		if rawHasOtherTag && hasLeadingOtherTag(seg.RawContent, otherIDs, botIDs) {
+		if allowLeading && rawHasOtherTag && hasLeadingOtherTag(seg.RawContent, otherIDs, botIDs) {
 			sig.LeadingMentionOther = true
 		}
 
@@ -256,12 +410,19 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 		if strings.TrimSpace(plainSource) == "" {
 			plainSource = seg.RawContent
 		}
-		plain := scanPlainTextMentions(plainSource, selfNameList, ignoredNameList, knownMembers, otherNames)
+		plain := scanPlainTextMentions(plainSource, botNameList, senderIgnoredList, staffNameList, knownMembers, otherNames, staffSegNames, allowLeading)
+		if plain.mentionsBot {
+			sig.MentionsBot = true
+		}
 		if plain.mentionsAll {
 			sig.MentionsAll = true
 		}
+		for _, staffName := range plain.staff {
+			sig.MentionsStaff = true
+			addStaff(staffName)
+		}
 		for _, hit := range plain.others {
-			if hit.leading {
+			if allowLeading && hit.leading {
 				sig.LeadingMentionOther = true
 			}
 			if !hit.matchesStructured {
@@ -274,8 +435,8 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 		}
 
 		// If QQ stripped the leading <@openid> tag from content while populating d.mentions with another member,
-		// treat that structured mention as a direct leading mention.
-		if segMentionsOther && !rawHasOtherTag && len(plain.others) == 0 && !strings.Contains(plainSource, "@") {
+		// treat that structured mention as a direct leading mention only at the start of the combined turn.
+		if allowLeading && segMentionsOther && !rawHasOtherTag && len(plain.others) == 0 && !strings.Contains(plainSource, "@") {
 			sig.LeadingMentionOther = true
 		}
 
@@ -286,6 +447,10 @@ func analyzeAddressee(in addresseeInput) addresseeSignals {
 		if seg.QuoteTargetRole != "" && quoteRolePriority(seg.QuoteTargetRole) > quoteRolePriority(sig.QuoteTargetRole) {
 			sig.QuoteTargetRole = seg.QuoteTargetRole
 			sig.QuoteTargetName = seg.QuoteTargetName
+		}
+
+		if !hasPriorBodyText && segmentHasNonMentionText(seg) {
+			hasPriorBodyText = true
 		}
 	}
 
@@ -336,11 +501,13 @@ type plainMentionHit struct {
 }
 
 type plainMentionScan struct {
+	mentionsBot bool
 	mentionsAll bool
+	staff       []string
 	others      []plainMentionHit
 }
 
-func scanPlainTextMentions(text string, selfNames []string, ignoredNames []string, knownMembers []string, structuredOtherNames map[string]bool) plainMentionScan {
+func scanPlainTextMentions(text string, selfNames []string, senderIgnoredNames []string, staffNames []string, knownMembers []string, structuredOtherNames map[string]bool, structuredStaffNames map[string]bool, allowLeading bool) plainMentionScan {
 	var res plainMentionScan
 	if !strings.Contains(text, "@") {
 		return res
@@ -356,7 +523,17 @@ func scanPlainTextMentions(text string, selfNames []string, ignoredNames []strin
 		return utf8.RuneCountInString(structList[i]) > utf8.RuneCountInString(structList[j])
 	})
 
-	leadingZone := true
+	var structStaffList []string
+	for n := range structuredStaffNames {
+		if n != "" {
+			structStaffList = append(structStaffList, n)
+		}
+	}
+	sort.Slice(structStaffList, func(i, j int) bool {
+		return utf8.RuneCountInString(structStaffList[i]) > utf8.RuneCountInString(structStaffList[j])
+	})
+
+	leadingZone := allowLeading
 	pos := 0
 	for pos < len(text) {
 		rel := strings.IndexByte(text[pos:], '@')
@@ -396,14 +573,36 @@ func scanPlainTextMentions(text string, selfNames []string, ignoredNames []strin
 			continue
 		}
 
-		// 2. Check @机器人名称 / @客服称呼 / 发言人自己 (exact boundary match)
-		if matched, endOff := matchPrefixToken(after, ignoredNames); matched != "" {
+		// 2. Check @机器人名称 / @客服称呼 (exact boundary match -> counts as mentioning the bot)
+		if matched, endOff := matchPrefixToken(after, selfNames); matched != "" {
+			res.mentionsBot = true
 			leadingZone = false
 			pos = idx + 1 + endOff
 			continue
 		}
 
-		// 3. Check structured mention names already known from d.mentions / DB
+		// 3. Check 发言人自己 (exact boundary match -> ignore self mention)
+		if matched, endOff := matchPrefixToken(after, senderIgnoredNames); matched != "" {
+			leadingZone = false
+			pos = idx + 1 + endOff
+			continue
+		}
+
+		// 4. Check structured or known group owner/admin/staff names
+		if matched, endOff := matchPrefixToken(after, structStaffList); matched != "" {
+			res.staff = append(res.staff, strings.TrimSpace(after[:endOff]))
+			leadingZone = false
+			pos = idx + 1 + endOff
+			continue
+		}
+		if matched, endOff := matchPrefixToken(after, staffNames); matched != "" {
+			res.staff = append(res.staff, matched)
+			leadingZone = false
+			pos = idx + 1 + endOff
+			continue
+		}
+
+		// 5. Check structured mention names already known from d.mentions / DB (ordinary members)
 		if matched, endOff := matchPrefixToken(after, structList); matched != "" {
 			res.others = append(res.others, plainMentionHit{
 				name:              strings.TrimSpace(after[:endOff]),
@@ -414,7 +613,7 @@ func scanPlainTextMentions(text string, selfNames []string, ignoredNames []strin
 			continue
 		}
 
-		// 4. Check known group member names from conversation_members / recent chat
+		// 6. Check known ordinary group member names from conversation_members / recent chat
 		if matched, endOff := matchPrefixToken(after, knownMembers); matched != "" {
 			res.others = append(res.others, plainMentionHit{
 				name:    matched,
@@ -425,9 +624,9 @@ func scanPlainTextMentions(text string, selfNames []string, ignoredNames []strin
 			continue
 		}
 
-		// 5. Leading plain-text "@陌生昵称 ..." fallback with strict code/self-prefix guard
+		// 7. Leading plain-text "@陌生昵称 ..." fallback with strict code/self/staff-prefix guard
 		if leadingZone {
-			if cand, endOff, ok := extractLeadingUnknownMention(after, selfNames); ok {
+			if cand, endOff, ok := extractLeadingUnknownMention(after, selfNames, staffNames); ok {
 				res.others = append(res.others, plainMentionHit{
 					name:    cand,
 					leading: true,
@@ -471,7 +670,7 @@ func matchPrefixToken(after string, candidates []string) (string, int) {
 	return "", 0
 }
 
-func extractLeadingUnknownMention(after string, selfNames []string) (string, int, bool) {
+func extractLeadingUnknownMention(after string, selfNames []string, staffNames []string) (string, int, bool) {
 	var end int
 	runes := 0
 	for i, r := range after {
@@ -493,7 +692,7 @@ func extractLeadingUnknownMention(after string, selfNames []string) (string, int
 	if nonMentionAtKeywords[lower] {
 		return "", 0, false
 	}
-	// Do not misclassify "@小助手在吗" or "@全体成员注意" (no space after self/all name) as mentioning another member.
+	// Do not misclassify "@小助手在吗" or "@全体成员注意" (no space after self/all/staff name) as mentioning another ordinary member.
 	for _, prefix := range []string{"全体成员", "所有人"} {
 		if strings.HasPrefix(lower, prefix) {
 			return "", 0, false
@@ -501,6 +700,12 @@ func extractLeadingUnknownMention(after string, selfNames []string) (string, int
 	}
 	for _, selfName := range selfNames {
 		sn := strings.ToLower(strings.TrimSpace(selfName))
+		if sn != "" && strings.HasPrefix(lower, sn) {
+			return "", 0, false
+		}
+	}
+	for _, staffName := range staffNames {
+		sn := strings.ToLower(strings.TrimSpace(staffName))
 		if sn != "" && strings.HasPrefix(lower, sn) {
 			return "", 0, false
 		}
@@ -629,6 +834,17 @@ func evaluateAddresseeWeight(sig addresseeSignals) addresseeWeightResult {
 		suppressChimeIn = true
 		shortTag = "@全体成员"
 		reasons = append(reasons, "消息@了全体成员且未单独@你")
+	case sig.MentionsStaff:
+		// Mentioning the group owner or official staff in a support group usually signals a call for official support.
+		// Suppress unprompted casual chime-in, but do NOT apply the heavy ordinary-member negative penalty.
+		suppressChimeIn = true
+		shortTag = "@群主/人工客服"
+		target := strings.Join(sig.MentionedStaff, "、")
+		if target != "" {
+			reasons = append(reasons, fmt.Sprintf("提及了群主/人工客服（%s）", target))
+		} else {
+			reasons = append(reasons, "提及了群主/人工客服")
+		}
 	}
 
 	switch sig.QuoteTargetRole {
@@ -652,7 +868,9 @@ func evaluateAddresseeWeight(sig addresseeSignals) addresseeWeightResult {
 			reasons = append(reasons, "引用回复了其他群成员的消息")
 		}
 	case "staff":
-		delta += weightQuoteStaff
+		if !sig.MentionsStaff {
+			delta += weightQuoteStaff
+		}
 		suppressChimeIn = true
 		if shortTag == "" {
 			shortTag = "引用人工客服"
@@ -671,11 +889,15 @@ func evaluateAddresseeWeight(sig addresseeSignals) addresseeWeightResult {
 	}
 
 	summary := ""
-	if delta < 0 {
+	switch {
+	case delta < 0:
 		summary = fmt.Sprintf("高克制抑制（权重 %+.2f，需置信度>=%.2f）：%s。默认发话对象不是你，禁止抢答或主动搭茬；仅当消息同时明确向你/客服发话求助时才可回复。",
 			delta, req, strings.Join(reasons, "；"))
-	} else if delta > 0 {
+	case delta > 0:
 		summary = fmt.Sprintf("正向信号（权重 %+.2f）：%s。", delta, strings.Join(reasons, "；"))
+	case sig.MentionsStaff:
+		summary = fmt.Sprintf("呼叫官方/群主（权重 0.00，禁止无故搭茬）：%s。若涉及业务提问、价格质疑、报错排障、附图求助或用户情绪明显不满，AI 客服应优先代为清晰解答与安抚；仅当明显是找群主个人私事或纯寒暄时保持安静。",
+			strings.Join(reasons, "；"))
 	}
 
 	return addresseeWeightResult{
@@ -704,7 +926,18 @@ func applyAddresseeDecisionGate(p *TurnPerception, sig addresseeSignals, weight 
 		return false
 	}
 
-	// Never chime in unprompted when the speaker is explicitly addressing another member/bot/everyone.
+	// Direct bot mention applies positive weighting symmetrically so low-confidence false negatives are rescued.
+	if sig.MentionsBot {
+		p.IsChimeIn = false
+		if !*p.Reply {
+			if (p.WeightedScore != nil && *p.WeightedScore >= baseReplyThreshold) || (p.ReplyConfidence == nil && p.Addressee != "other") {
+				*p.Reply = true
+			}
+		}
+		return false
+	}
+
+	// Never chime in unprompted when the speaker is explicitly addressing another member/staff/bot/everyone.
 	if *p.Reply && p.IsChimeIn && weight.SuppressChimeIn {
 		*p.Reply = false
 		tag := firstNonEmpty(weight.ShortTag, "定向对话")
@@ -712,7 +945,7 @@ func applyAddresseeDecisionGate(p *TurnPerception, sig addresseeSignals, weight 
 		return true
 	}
 
-	if sig.MentionsBot || weight.WeightDelta >= 0 || !*p.Reply {
+	if weight.WeightDelta >= 0 || !*p.Reply {
 		return false
 	}
 
@@ -772,41 +1005,105 @@ func quoteRoleLabel(role string) string {
 	}
 }
 
-func (a *App) groupMemberNames(ctx context.Context, conversationID string, recent []decisionTurn, needDBLookup bool) []string {
-	var names []string
-	seen := make(map[string]bool)
-	add := func(s string) {
+type addresseeRoster struct {
+	MemberNames []string
+	StaffIDs    []string
+	StaffNames  []string
+}
+
+func segmentsNeedRosterLookup(segments []qqTurnContext, content string) bool {
+	if strings.Contains(content, "@") {
+		return true
+	}
+	for _, seg := range segments {
+		if len(seg.Mentions) > 0 || strings.Contains(seg.RawContent, "@") || strings.Contains(seg.DisplayContent, "@") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) groupAddresseeRoster(ctx context.Context, conversationID string, recent []decisionTurn, needDBLookup bool) addresseeRoster {
+	var out addresseeRoster
+	memberSeen := make(map[string]bool)
+	staffIDSeen := make(map[string]bool)
+	staffNameSeen := make(map[string]bool)
+	addMember := func(s string) {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			return
 		}
 		k := strings.ToLower(s)
-		if !seen[k] {
-			seen[k] = true
-			names = append(names, s)
+		if !memberSeen[k] && !staffNameSeen[k] {
+			memberSeen[k] = true
+			out.MemberNames = append(out.MemberNames, s)
+		}
+	}
+	addStaffID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !staffIDSeen[id] {
+			staffIDSeen[id] = true
+			out.StaffIDs = append(out.StaffIDs, id)
+		}
+	}
+	addStaffName := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		k := strings.ToLower(s)
+		if !staffNameSeen[k] {
+			staffNameSeen[k] = true
+			out.StaffNames = append(out.StaffNames, s)
 		}
 	}
 	for _, turn := range recent {
-		if turn.Role != "机器人" {
-			add(turn.Name)
+		switch turn.Role {
+		case "人工客服":
+			addStaffName(turn.Name)
+		case "群成员":
+			addMember(turn.Name)
 		}
 	}
 	if !needDBLookup || a == nil || a.db == nil || conversationID == "" {
-		return names
+		return out
 	}
-	rows, err := a.db.Query(ctx, `SELECT COALESCE(NULLIF(NULLIF(display_name,platform_user_id),''), NULLIF(NULLIF(qq_username,platform_user_id),'')) AS name
+	rows, err := a.db.Query(ctx, `SELECT platform_user_id,
+		COALESCE(NULLIF(NULLIF(display_name,platform_user_id),''), NULLIF(NULLIF(qq_username,platform_user_id),'')) AS name,
+		COALESCE(NULLIF(qq_username,platform_user_id),'') AS username,
+		COALESCE(is_staff,false) OR lower(COALESCE(qq_role,'')) IN ('owner','admin') AS is_official
 		FROM conversation_members
 		WHERE conversation_id=$1 AND active
-		ORDER BY last_seen_at DESC NULLS LAST LIMIT 120`, conversationID)
+		ORDER BY (COALESCE(is_staff,false) OR lower(COALESCE(qq_role,'')) IN ('owner','admin')) DESC, last_seen_at DESC NULLS LAST LIMIT 150`, conversationID)
 	if err != nil {
-		return names
+		return out
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var uid, username string
 		var name *string
-		if rows.Scan(&name) == nil && name != nil {
-			add(*name)
+		var isOfficial bool
+		if rows.Scan(&uid, &name, &username, &isOfficial) == nil {
+			if isOfficial {
+				addStaffID(uid)
+				if name != nil {
+					addStaffName(*name)
+				}
+				addStaffName(username)
+			} else if name != nil {
+				addMember(*name)
+			}
 		}
 	}
-	return names
+	// Remove any names that turned out to be official staff from ordinary memberNames.
+	if len(staffNameSeen) > 0 && len(out.MemberNames) > 0 {
+		filtered := out.MemberNames[:0]
+		for _, n := range out.MemberNames {
+			if !staffNameSeen[strings.ToLower(n)] {
+				filtered = append(filtered, n)
+			}
+		}
+		out.MemberNames = filtered
+	}
+	return out
 }

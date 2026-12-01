@@ -146,24 +146,34 @@ const privatePerceptionPrompt = `你是对话情绪与社交意图前置感知�
   "topicHint": "15字以内话题摘要",
   "suggestHandoff": true/false
 }
+多段合并消息规则（非常重要）：
+- 若“当前消息”由同一用户连续分段合并而成（或入参包含“合并分段消息”），必须综合全部各段判断：情绪（userMood / moodIntensity / valence / needEmpathyFirst / sarcasm）以各段中最强烈、最负面的那一段为准（峰值原则），严禁因最后一段是简短追问（如“美元吗”“？”）或“@某人”就把前段的强烈不满、愤怒或质疑稀释成“平静”。
+- 只要任意分段包含明确业务提问、价格质疑、报错排障或操作请求，replyMode 必须为 "help" 且 socialOnly 为 false（若同时带有强烈不满/质疑，标记对应负面 userMood 且 needEmpathyFirst:true）。
 replyMode 判定标准：
-- help：明确提出新业务问题、报价查询、故障排障、追问细节，或要求执行具体操作/工具任务（如生图、画图、做图、查状态、生成网页，包括承接前文确认执行如“你生成吧”“帮我画一个”）（socialOnly:false）。
-- empathy：倾诉、发牢骚、抱怨肉疼，没有提出新业务问题或操作请求（socialOnly:true）。
+- help：明确提出新业务问题、报价查询、价格质疑、故障排障、追问细节，或要求执行具体操作/工具任务（如生图、画图、做图、查状态、生成网页，包括承接前文确认执行如“你生成吧”“帮我画一个”）（socialOnly:false）。
+- empathy：纯倾诉、发牢骚、抱怨肉疼，没有提出新业务问题、价格质疑或操作请求（socialOnly:true）。
 - banter：日常闲聊、接梗、开玩笑，没有提出新业务问题或操作请求（socialOnly:true）。
 - brief_ack：简短附和、感慨、收尾（如“好的”“收到”“得把算力钱搞回来”），即使含业务词但未提问也未要求执行操作时填 brief_ack 且 socialOnly:true。
 发现用户说反话/阴阳怪气时 sarcasm 为 true。`
 
 // perceivePrivateTurn performs a fast, non-blocking pre-reply emotion and intent prediction for DMs.
 func (a *App) perceivePrivateTurn(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, images ...domain.ChatContentPart) TurnPerception {
+	p, _ := a.perceiveTurnEmotion(ctx, s, profileID, messageID, content, recent, nil, images...)
+	return p
+}
+
+// perceiveTurnEmotion runs pre-reply emotion and intent perception with optional merged segment metadata.
+// The boolean return distinguishes a valid model prediction from a timeout/error fallback.
+func (a *App) perceiveTurnEmotion(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, mergedSegments []string, images ...domain.ChatContentPart) (TurnPerception, bool) {
 	var p TurnPerception
 	p.SocialOnly = socialOnly(content)
 	p.normalize(p.SocialOnly)
 	if !s.Companion.Enabled || !s.Companion.RealTimeEmotion || (strings.TrimSpace(content) == "" && len(images) == 0) {
-		return p
+		return p, false
 	}
 	cl, pid, err := a.auxModel(ctx, s, profileID)
 	if err != nil {
-		return p
+		return p, false
 	}
 	var recentText []string
 	start := max(0, len(recent)-4)
@@ -174,12 +184,25 @@ func (a *App) perceivePrivateTurn(ctx context.Context, s agent.Settings, profile
 		}
 		recentText = append(recentText, who+"："+agent.TruncateRunes(t.Content, 160))
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"近期私聊": recentText,
+	reqMap := map[string]any{
+		"近期对话": recentText,
 		"当前消息": agent.TruncateRunes(content, 1000),
 		"含图片":  len(images) > 0,
-	})
-	pctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	}
+	if len(mergedSegments) > 1 {
+		trimmed := make([]string, 0, len(mergedSegments))
+		for _, seg := range mergedSegments {
+			if s := strings.TrimSpace(seg); s != "" {
+				trimmed = append(trimmed, agent.TruncateRunes(s, 300))
+			}
+		}
+		if len(trimmed) > 1 {
+			reqMap["合并分段数"] = len(trimmed)
+			reqMap["合并分段消息"] = trimmed
+		}
+	}
+	payload, _ := json.Marshal(reqMap)
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	started := time.Now()
 	res, err := cl.ChatWith(pctx, []domain.ChatMessage{
@@ -188,18 +211,186 @@ func (a *App) perceivePrivateTurn(ctx context.Context, s agent.Settings, profile
 	}, domain.ChatOptions{DisableWebSearch: true})
 	a.recordModelCall(ctx, "", messageID, pid, "emotion_perception", res, time.Since(started).Milliseconds(), err)
 	if err != nil {
-		return p
+		return p, false
 	}
 	raw := agent.ExtractJSON(res.Content)
 	if raw == "" {
-		return p
+		return p, false
 	}
 	var parsed TurnPerception
 	if json.Unmarshal([]byte(raw), &parsed) != nil {
-		return p
+		return p, false
 	}
 	parsed.normalize(p.SocialOnly)
-	return parsed
+	return parsed, true
+}
+
+func hasEmotionSignal(p TurnPerception) bool {
+	if strings.TrimSpace(p.TopicHint) != "" || p.MoodIntensity > 0 || p.Valence != 0 || p.NeedEmpathyFirst || p.Sarcasm {
+		return true
+	}
+	mood := strings.TrimSpace(p.UserMood)
+	return mood != "" && mood != "平静"
+}
+
+func isNegativePerception(p TurnPerception) bool {
+	return isNegativeMoodString(p.UserMood) || p.Valence <= -0.3 || p.NeedEmpathyFirst
+}
+
+func isClearlyPositiveTurn(p TurnPerception) bool {
+	if p.Valence >= 0.35 {
+		return true
+	}
+	switch p.UserMood {
+	case "开心", "兴奋":
+		return p.MoodIntensity >= 0.4 && p.Valence >= 0
+	}
+	return false
+}
+
+func emotionPriorityScore(p TurnPerception) float64 {
+	score := p.MoodIntensity + math.Abs(p.Valence)*0.5
+	if isNegativePerception(p) {
+		score += 1.0
+	}
+	if p.NeedEmpathyFirst {
+		score += 0.3
+	}
+	if p.Sarcasm {
+		score += 0.15
+	}
+	return score
+}
+
+func selectPeakPriorPerception(priors []TurnPerception) (TurnPerception, bool) {
+	var best TurnPerception
+	bestScore := -1.0
+	found := false
+	for _, p := range priors {
+		if !hasEmotionSignal(p) {
+			continue
+		}
+		sc := emotionPriorityScore(p)
+		if !found || sc >= bestScore {
+			best = p
+			bestScore = sc
+			found = true
+		}
+	}
+	return best, found
+}
+
+// mergePriorPerceptions preserves strong emotional signals captured by earlier merged segments
+// so a short follow-up (e.g. "美元吗") or an emotion-model timeout never flattens prior frustration into "平静".
+func mergePriorPerceptions(current TurnPerception, currentHasEmotion bool, priors []TurnPerception) TurnPerception {
+	peak, ok := selectPeakPriorPerception(priors)
+	if !ok {
+		return current
+	}
+	out := current
+	if !currentHasEmotion {
+		if peak.UserMood != "" {
+			out.UserMood = peak.UserMood
+		}
+		out.MoodIntensity = peak.MoodIntensity
+		out.Valence = peak.Valence
+		out.Sarcasm = out.Sarcasm || peak.Sarcasm
+		out.NeedEmpathyFirst = out.NeedEmpathyFirst || peak.NeedEmpathyFirst
+		if strings.TrimSpace(out.TopicHint) == "" {
+			out.TopicHint = peak.TopicHint
+		}
+		if (out.MemoryFocus == "" || out.MemoryFocus == "all") && peak.MemoryFocus != "" {
+			out.MemoryFocus = peak.MemoryFocus
+		}
+		if peak.SuggestHandoff {
+			out.SuggestHandoff = true
+		}
+		return out
+	}
+
+	if isNegativePerception(peak) && !isClearlyPositiveTurn(out) {
+		if !isNegativePerception(out) {
+			if peak.UserMood != "" && peak.UserMood != "平静" {
+				out.UserMood = peak.UserMood
+			}
+		} else if peak.MoodIntensity > out.MoodIntensity && isNegativeMoodString(peak.UserMood) {
+			out.UserMood = peak.UserMood
+		}
+		if peak.MoodIntensity > out.MoodIntensity {
+			out.MoodIntensity = peak.MoodIntensity
+		}
+		if peak.Valence < out.Valence {
+			out.Valence = peak.Valence
+		}
+		out.NeedEmpathyFirst = out.NeedEmpathyFirst || peak.NeedEmpathyFirst
+		out.Sarcasm = out.Sarcasm || peak.Sarcasm
+		if peak.SuggestHandoff {
+			out.SuggestHandoff = true
+		}
+		return out
+	}
+
+	// Preserve non-negative strong emotion if the combined tail collapsed to flat neutral.
+	if peak.MoodIntensity >= 0.55 && out.UserMood == "平静" && out.MoodIntensity < 0.3 && math.Abs(out.Valence) < 0.2 {
+		out.UserMood = peak.UserMood
+		out.MoodIntensity = peak.MoodIntensity
+		out.Valence = peak.Valence
+	}
+	return out
+}
+
+func formatPriorEmotionHint(p TurnPerception) string {
+	if !hasEmotionSignal(p) {
+		return ""
+	}
+	var parts []string
+	parts = append(parts, firstNonEmpty(p.UserMood, "平静"))
+	if p.MoodIntensity > 0 {
+		parts = append(parts, fmt.Sprintf("强度%.2f", p.MoodIntensity))
+	}
+	if p.NeedEmpathyFirst {
+		parts = append(parts, "需优先共情")
+	}
+	if p.Sarcasm {
+		parts = append(parts, "疑似反话")
+	}
+	if strings.TrimSpace(p.TopicHint) != "" {
+		parts = append(parts, "话题："+strings.TrimSpace(p.TopicHint))
+	}
+	return strings.Join(parts, "，")
+}
+
+func (a *App) loadMergedPriorPerceptions(ctx context.Context, anchorMessageID string) []TurnPerception {
+	if a == nil || a.db == nil || anchorMessageID == "" {
+		return nil
+	}
+	rows, err := a.db.Query(ctx, `SELECT r.perception
+		FROM messages anchor
+		JOIN messages m ON m.reply_batch=anchor.reply_batch AND m.id<>anchor.id
+		JOIN inbox_tasks t ON t.message_id=m.id AND t.status='merged'
+		JOIN LATERAL (
+			SELECT perception FROM agent_runs
+			WHERE message_id=m.id AND perception IS NOT NULL AND perception<>'{}'::jsonb
+			ORDER BY started_at DESC LIMIT 1
+		) r ON true
+		WHERE anchor.id=$1 AND `+visibleContextSQL+`
+		ORDER BY m.event_at ASC, m.created_at ASC, m.id ASC`, anchorMessageID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []TurnPerception
+	for rows.Next() {
+		var raw []byte
+		if rows.Scan(&raw) == nil && len(raw) > 2 {
+			var p TurnPerception
+			if json.Unmarshal(raw, &p) == nil {
+				p.normalize(false)
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // updateMoodInertia smooths emotional state across turns so sudden neutral replies

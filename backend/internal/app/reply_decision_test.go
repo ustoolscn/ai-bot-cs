@@ -491,12 +491,132 @@ func TestApplyAddresseeDecisionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("direct bot mention is never blocked", func(t *testing.T) {
+	t.Run("direct bot mention is never blocked and rescues borderline false negative", func(t *testing.T) {
 		botSig := addresseeSignals{MentionsBot: true, MentionsOther: true, MentionedOthers: []string{"老王"}}
 		botWeight := evaluateAddresseeWeight(botSig)
 		p := TurnPerception{Reply: boolPtr(true), ReplyConfidence: floatPtr(0.60)}
 		if applyAddresseeDecisionGate(&p, botSig, botWeight) || !*p.Reply {
 			t.Fatalf("expected direct bot mention to pass: %+v", p)
+		}
+
+		// Borderline false negative (0.30 + 0.40 = 0.70 >= 0.50) is rescued by positive bot weight.
+		pRescued := TurnPerception{Reply: boolPtr(false), ReplyConfidence: floatPtr(0.30), IsChimeIn: true}
+		if applyAddresseeDecisionGate(&pRescued, botSig, botWeight) || !*pRescued.Reply || pRescued.IsChimeIn {
+			t.Fatalf("expected direct bot mention to rescue 0.30 false negative: %+v", pRescued)
+		}
+
+		// Extremely low confidence (0.05 + 0.40 = 0.45 < 0.50) stays false.
+		pLow := TurnPerception{Reply: boolPtr(false), ReplyConfidence: floatPtr(0.05)}
+		if applyAddresseeDecisionGate(&pLow, botSig, botWeight) || *pLow.Reply {
+			t.Fatalf("expected 0.05 confidence to remain false: %+v", pLow)
+		}
+	})
+
+	t.Run("@owner or @staff clears negative penalty while still suppressing unprompted chime-in", func(t *testing.T) {
+		sig := analyzeAddressee(addresseeInput{
+			EventType:  "GROUP_MESSAGE_CREATE",
+			SenderID:   "userA",
+			SelfNames:  []string{"小花"},
+			StaffIDs:   []string{"ownerID"},
+			StaffNames: []string{"CooperAPI"},
+			Segments: []qqTurnContext{
+				{
+					RawContent:     "生图一次$0.0151？开玩笑吗",
+					DisplayContent: "生图一次$0.0151？开玩笑吗",
+				},
+				{
+					RawContent:     "<@ownerID> ",
+					DisplayContent: "@CooperAPI",
+					Mentions: []qq.MentionTarget{{
+						ID: "ownerID", AllIDs: []string{"ownerID"}, Name: "CooperAPI", Role: "owner", Bot: false, IsYou: false,
+					}},
+				},
+				{
+					RawContent:     "美元吗",
+					DisplayContent: "美元吗",
+				},
+			},
+		})
+		if !sig.MentionsStaff || sig.MentionsOther || sig.LeadingMentionOther || !slices.Equal(sig.MentionedStaff, []string{"CooperAPI"}) {
+			t.Fatalf("expected @CooperAPI (owner/staff) to be classified as staff, got %+v", sig)
+		}
+		w := evaluateAddresseeWeight(sig)
+		if math.Abs(w.WeightDelta) > 1e-6 || !w.SuppressChimeIn {
+			t.Fatalf("expected neutral weight with chime-in suppressed for @staff, got %+v", w)
+		}
+		pHelp := TurnPerception{Reply: boolPtr(true), ReplyConfidence: floatPtr(0.75), ReplyMode: "help"}
+		if applyAddresseeDecisionGate(&pHelp, sig, w) || !*pHelp.Reply {
+			t.Fatalf("expected @staff business help to pass gate: %+v", pHelp)
+		}
+		pChime := TurnPerception{Reply: boolPtr(true), IsChimeIn: true, ReplyConfidence: floatPtr(0.85), ReplyMode: "banter"}
+		if !applyAddresseeDecisionGate(&pChime, sig, w) || *pChime.Reply {
+			t.Fatalf("expected unprompted chime-in on @staff to be suppressed: %+v", pChime)
+		}
+	})
+
+	t.Run("multi-segment trailing @ordinary-member is inline rather than leading", func(t *testing.T) {
+		sig := analyzeAddressee(addresseeInput{
+			EventType: "GROUP_MESSAGE_CREATE",
+			SenderID:  "userA",
+			SelfNames: []string{"小花"},
+			Segments: []qqTurnContext{
+				{
+					RawContent:     "生图一次$0.0151？开玩笑吗",
+					DisplayContent: "生图一次$0.0151？开玩笑吗",
+				},
+				{
+					RawContent:     "<@userB>",
+					DisplayContent: "@老王",
+					Mentions:       []qq.MentionTarget{{ID: "userB", AllIDs: []string{"userB"}, Name: "老王", Role: "member"}},
+				},
+			},
+		})
+		if !sig.MentionsOther || sig.LeadingMentionOther {
+			t.Fatalf("trailing @member after body text must not be marked leading: %+v", sig)
+		}
+		w := evaluateAddresseeWeight(sig)
+		if math.Abs(w.WeightDelta-weightInlineOtherMention) > 1e-6 {
+			t.Fatalf("expected inline weight %v, got %+v", weightInlineOtherMention, w)
+		}
+	})
+
+	t.Run("plain @self or bot mention missing is_you still counts as MentionsBot", func(t *testing.T) {
+		plainSig := analyzeAddressee(addresseeInput{
+			EventType: "GROUP_MESSAGE_CREATE",
+			SenderID:  "userA",
+			SelfNames: []string{"小花"},
+			Segments:  []qqTurnContext{{RawContent: "@小花 在吗", DisplayContent: "@小花 在吗"}},
+		})
+		if !plainSig.MentionsBot || plainSig.MentionsOther {
+			t.Fatalf("plain @self should set MentionsBot: %+v", plainSig)
+		}
+
+		missingIsYou := analyzeAddressee(addresseeInput{
+			EventType: "GROUP_MESSAGE_CREATE",
+			SenderID:  "userA",
+			SelfNames: []string{"小花"},
+			Segments: []qqTurnContext{{
+				RawContent:     "<@botID> 帮我看下",
+				DisplayContent: "@小花 帮我看下",
+				Mentions:       []qq.MentionTarget{{ID: "botID", AllIDs: []string{"botID"}, Name: "小花", Bot: true, IsYou: false}},
+			}},
+		})
+		if !missingIsYou.MentionsBot || missingIsYou.MentionsOtherBot || missingIsYou.MentionsOther {
+			t.Fatalf("self-named bot missing is_you must not be penalized as other bot: %+v", missingIsYou)
+		}
+	})
+
+	t.Run("dedupeMentionExtra omits already rendered ordinary/staff mentions", func(t *testing.T) {
+		mentions := []qq.MentionTarget{{ID: "owner1", Name: "CooperAPI", Role: "owner"}}
+		if got := dedupeMentionExtra("@CooperAPI", mentions, "@CooperAPI owner"); got != "" {
+			t.Fatalf("expected redundant extra to be omitted, got %q", got)
+		}
+		if got := dedupeMentionExtra("美元吗", mentions, "@CooperAPI owner"); got != "@CooperAPI owner" {
+			t.Fatalf("expected stripped mention extra to be kept, got %q", got)
+		}
+		allMentions := []qq.MentionTarget{{Scope: "all"}}
+		if got := dedupeMentionExtra("系统维护通知", allMentions, "@全体成员"); got != "@全体成员" {
+			t.Fatalf("expected @全体成员 to be kept when stripped, got %q", got)
 		}
 	})
 }
@@ -538,6 +658,11 @@ func TestInboxAddresseeWeightIntegration(t *testing.T) {
 			msg, _ := payload["当前消息"].(string)
 			if strings.Contains(msg, "小助手帮我们看下") {
 				reply(`{"reply":true,"addressee":"bot","replyConfidence":0.95,"isChimeIn":false,"replyMode":"help","socialOnly":false,"userMood":"平静"}`)
+				return
+			}
+			if strings.Contains(msg, "生图一次") {
+				// Simulate the model getting diluted by the short neutral tail "美元吗" into "平静".
+				reply(`{"reply":true,"addressee":"everyone","replyConfidence":0.82,"isChimeIn":false,"replyMode":"help","socialOnly":false,"userMood":"平静","moodIntensity":0.2,"valence":0.0,"topicHint":"确认美元计价"}`)
 				return
 			}
 			// Simulate an over-eager model mistakenly saying reply=true with medium confidence for an @other question.
@@ -622,5 +747,72 @@ func TestInboxAddresseeWeightIntegration(t *testing.T) {
 	}
 	if st2 != "completed" {
 		t.Fatalf("expected explicit high-confidence bot call to complete, got %s", st2)
+	}
+
+	// Case 3: Multi-segment merge with prior strong frustration + @owner(staff) + short tail "美元吗"
+	// must NOT be suppressed as @other, and must preserve prior peak frustration emotion.
+	if _, err := pool.Exec(ctx, `INSERT INTO conversation_members(conversation_id,platform_user_id,display_name,is_staff,active) VALUES($1,'ownerID','CooperAPI',true,true)`, convID); err != nil {
+		t.Fatal(err)
+	}
+	var seg1, seg2, seg3 string
+	if err := pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,sender_id,sender_name,platform_message_id,event_type,content,raw_event,event_at,reply_deadline)
+		VALUES('qq',$1,$2,'inbound','userQ','奇偶','pm3-1','GROUP_MESSAGE_CREATE','生图一次$0.0151？开玩笑吗','{}'::jsonb,now()+interval '2 seconds',now()+interval '5 minutes') RETURNING id::text`, botID, convID).Scan(&seg1); err != nil {
+		t.Fatal(err)
+	}
+	rawOwner := `{"id":"e3-2","t":"GROUP_MESSAGE_CREATE","d":{"id":"pm3-2","group_openid":"grp-at","content":"<@ownerID> ","author":{"member_openid":"userQ","member_nickname":"奇偶"},"mentions":[{"member_openid":"ownerID","member_nickname":"CooperAPI","member_role":"owner","bot":false,"is_you":false}]}}`
+	if err := pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,sender_id,sender_name,platform_message_id,event_type,content,raw_event,reply_batch,event_at,reply_deadline)
+		VALUES('qq',$1,$2,'inbound','userQ','奇偶','pm3-2','GROUP_MESSAGE_CREATE','<@ownerID>',$3::jsonb,$4::uuid,now()+interval '3 seconds',now()+interval '5 minutes') RETURNING id::text`, botID, convID, rawOwner, seg1).Scan(&seg2); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,sender_id,sender_name,platform_message_id,event_type,content,raw_event,reply_batch,event_at,reply_deadline)
+		VALUES('qq',$1,$2,'inbound','userQ','奇偶','pm3-3','GROUP_MESSAGE_CREATE','美元吗','{}'::jsonb,$3::uuid,now()+interval '4 seconds',now()+interval '5 minutes') RETURNING id::text`, botID, convID, seg1).Scan(&seg3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE messages SET reply_batch=$1::uuid, reply_due_at=now()-interval '1 second' WHERE id IN ($1::uuid,$2::uuid,$3::uuid)`, seg1, seg2, seg3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO inbox_tasks(message_id,status) VALUES($1,'merged'),($2,'merged'),($3,'pending')`, seg1, seg2, seg3); err != nil {
+		t.Fatal(err)
+	}
+	// Seed prior perception from seg1 before it was merged.
+	if _, err := pool.Exec(ctx, `INSERT INTO agent_runs(message_id,status,perception,completed_at) VALUES($1,'skipped','{"reply":true,"userMood":"不满","moodIntensity":0.6,"valence":-0.4,"needEmpathyFirst":true,"topicHint":"质疑生图单价"}'::jsonb,now())`, seg1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.processInbox(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var st3 string
+	if err := pool.QueryRow(ctx, `SELECT status FROM inbox_tasks WHERE message_id=$1`, seg3).Scan(&st3); err != nil {
+		t.Fatal(err)
+	}
+	if st3 != "completed" {
+		t.Fatalf("expected merged @owner/staff inquiry to complete, got %s", st3)
+	}
+	mu.Lock()
+	if len(decisionPayloads) != 3 {
+		mu.Unlock()
+		t.Fatalf("expected 3 decision payloads, got %d", len(decisionPayloads))
+	}
+	p3 := decisionPayloads[2]
+	mu.Unlock()
+	if p3["提及了其他成员"] != false || p3["提及了人工客服或群主"] != true {
+		t.Fatalf("expected @owner classified as staff not other: %+v", p3)
+	}
+	if segCount, _ := p3["合并分段数"].(float64); segCount != 3 {
+		t.Fatalf("expected 合并分段数=3, got %+v", p3["合并分段数"])
+	}
+	if priorHint, _ := p3["前序分段已识别情绪"].(string); !strings.Contains(priorHint, "不满") {
+		t.Fatalf("expected prior frustration passed to decision payload, got %q", priorHint)
+	}
+	var savedPerceptionRaw []byte
+	if err := pool.QueryRow(ctx, `SELECT perception FROM agent_runs WHERE message_id=$1 ORDER BY started_at DESC LIMIT 1`, seg3).Scan(&savedPerceptionRaw); err != nil {
+		t.Fatal(err)
+	}
+	var savedP TurnPerception
+	if err := json.Unmarshal(savedPerceptionRaw, &savedP); err != nil {
+		t.Fatal(err)
+	}
+	if savedP.UserMood != "不满" || savedP.MoodIntensity < 0.6 || savedP.Valence > -0.4 || !savedP.NeedEmpathyFirst {
+		t.Fatalf("expected peak frustration preserved on merged anchor run, got %+v", savedP)
 	}
 }

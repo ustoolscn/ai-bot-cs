@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -99,4 +100,98 @@ func TestDedupeMemoriesForPrompt(t *testing.T) {
 	if len(briefView) > 1 {
 		t.Fatalf("brief_ack should inject at most 1 non-redundant memory without profile wall, got %#v", briefView)
 	}
+}
+
+func TestMergePriorPerceptions(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	floatPtr := func(v float64) *float64 { return &v }
+
+	priorAngry := TurnPerception{
+		Reply:            boolPtr(true),
+		ReplyMode:        "empathy",
+		SocialOnly:       true,
+		UserMood:         "不满",
+		MoodIntensity:    0.6,
+		Valence:          -0.4,
+		NeedEmpathyFirst: true,
+		TopicHint:        "质疑生图单价",
+		MemoryFocus:      "facts",
+	}
+
+	t.Run("timeout fallback inherits prior strong emotion without overwriting routing", func(t *testing.T) {
+		fallback := TurnPerception{
+			Reply:           boolPtr(true),
+			ReplyConfidence: floatPtr(0.82),
+			WeightedScore:   floatPtr(0.82),
+			ReplyMode:       "help",
+			UserMood:        "平静",
+			MemoryFocus:     "all",
+		}
+		got := mergePriorPerceptions(fallback, false, []TurnPerception{priorAngry})
+		if got.UserMood != "不满" || got.MoodIntensity != 0.6 || got.Valence != -0.4 || !got.NeedEmpathyFirst || got.TopicHint != "质疑生图单价" {
+			t.Fatalf("expected prior emotion inherited on fallback, got %+v", got)
+		}
+		if got.ReplyMode != "help" || got.SocialOnly || got.WeightedScore == nil || *got.WeightedScore != 0.82 {
+			t.Fatalf("routing fields and help mode must remain intact, got %+v", got)
+		}
+	})
+
+	t.Run("neutral tail segment does not dilute earlier strong negative mood", func(t *testing.T) {
+		diluted := TurnPerception{
+			Reply:         boolPtr(true),
+			ReplyMode:     "help",
+			SocialOnly:    false,
+			UserMood:      "困惑",
+			MoodIntensity: 0.25,
+			Valence:       0.0,
+			TopicHint:     "确认是否美元计价",
+		}
+		got := mergePriorPerceptions(diluted, true, []TurnPerception{priorAngry})
+		if got.UserMood != "不满" || got.MoodIntensity != 0.6 || got.Valence != -0.4 || !got.NeedEmpathyFirst {
+			t.Fatalf("expected peak negative emotion preserved over neutral tail, got %+v", got)
+		}
+		if got.ReplyMode != "help" || got.SocialOnly || got.TopicHint != "确认是否美元计价" {
+			t.Fatalf("expected combined help mode and updated topic hint kept, got %+v", got)
+		}
+	})
+
+	t.Run("genuine positive reversal is respected", func(t *testing.T) {
+		happy := TurnPerception{
+			Reply:         boolPtr(true),
+			ReplyMode:     "banter",
+			UserMood:      "开心",
+			MoodIntensity: 0.8,
+			Valence:       0.7,
+			TopicHint:     "问题解决表示感谢",
+		}
+		got := mergePriorPerceptions(happy, true, []TurnPerception{priorAngry})
+		if got.UserMood != "开心" || got.Valence != 0.7 {
+			t.Fatalf("explicit positive reversal should not stay locked negative, got %+v", got)
+		}
+	})
+
+	t.Run("selects strongest peak among multiple prior segments", func(t *testing.T) {
+		priors := []TurnPerception{
+			{UserMood: "平静", MoodIntensity: 0.1},
+			{UserMood: "焦虑", MoodIntensity: 0.45, Valence: -0.3, TopicHint: "费用偏高"},
+			{UserMood: "愤怒", MoodIntensity: 0.85, Valence: -0.75, NeedEmpathyFirst: true, Sarcasm: true, TopicHint: "生图扣费质疑"},
+		}
+		peak, ok := selectPeakPriorPerception(priors)
+		if !ok || peak.UserMood != "愤怒" || peak.MoodIntensity != 0.85 || !peak.Sarcasm {
+			t.Fatalf("unexpected peak selection: ok=%v peak=%+v", ok, peak)
+		}
+		hint := formatPriorEmotionHint(peak)
+		if hint == "" || !containsAll(hint, "愤怒", "0.85", "需优先共情", "疑似反话", "生图扣费质疑") {
+			t.Fatalf("unexpected prior emotion hint: %q", hint)
+		}
+	})
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !strings.Contains(s, sub) {
+			return false
+		}
+	}
+	return true
 }

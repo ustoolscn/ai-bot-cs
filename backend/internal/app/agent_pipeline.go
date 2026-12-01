@@ -217,6 +217,21 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	var perception TurnPerception
 	perception.SocialOnly = skipKB
 	perception.normalize(skipKB)
+	var priorPerceptions []TurnPerception
+	var priorPeak TurnPerception
+	var hasPriorPeak bool
+	if len(segments) > 1 {
+		priorPerceptions = a.loadMergedPriorPerceptions(ctx, j.MessageID)
+		priorPeak, hasPriorPeak = selectPeakPriorPerception(priorPerceptions)
+	}
+	mergedSegmentTexts := make([]string, 0, len(segments))
+	if len(segments) > 1 {
+		for _, part := range segments {
+			if s := strings.TrimSpace(part.Content); s != "" {
+				mergedSegmentTexts = append(mergedSegmentTexts, agent.TruncateRunes(s, 600))
+			}
+		}
+	}
 	ranGroupDecision := false
 	unifiedPersona := agent.BuildCorePersona(settings)
 	if j.ConversationType == "group" && (j.TriggerMode == "smart" || j.TriggerMode == "always") {
@@ -232,7 +247,7 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		lastSenderIsBot := len(recent) > 0 && recent[len(recent)-1].Role == "机器人"
 		chimeBlocked, _ := isChimeInBlocked(settings, lastChimeAt, lastSenderIsBot, time.Now())
 		personaName := firstNonEmpty(strings.TrimSpace(settings.PersonaName), botName, agent.DefaultSettings().PersonaName)
-		memberNames := a.groupMemberNames(ctx, j.ConversationID, recent, strings.Contains(j.Content, "@"))
+		roster := a.groupAddresseeRoster(ctx, j.ConversationID, recent, segmentsNeedRosterLookup(segContexts, j.Content))
 		addressee := analyzeAddressee(addresseeInput{
 			Segments:    segContexts,
 			EventType:   j.EventType,
@@ -240,15 +255,28 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			SenderID:    senderID,
 			SenderName:  senderName,
 			SelfNames:   []string{settings.PersonaName, botName, personaName},
-			MemberNames: memberNames,
+			MemberNames: roster.MemberNames,
+			StaffIDs:    roster.StaffIDs,
+			StaffNames:  roster.StaffNames,
 		})
 		mentioned := addressee.MentionsBot
 		weight := evaluateAddresseeWeight(addressee)
 
 		// Only override a negative judgment for an unambiguous call in the user's own text.
 		// Quotes, mentions of others and other QQ elements stay with the contextual judge.
-		calledByName := !addressee.MentionsOther && !addressee.MentionsOtherBot && addressee.QuoteTargetRole != "member" &&
-			j.Content == strings.TrimSpace(originalQuestion) && directNameCall(originalQuestion, recent, settings.PersonaName, botName)
+		calledByName := false
+		if !addressee.MentionsOther && !addressee.MentionsOtherBot && addressee.QuoteTargetRole != "member" {
+			if j.Content == strings.TrimSpace(originalQuestion) && directNameCall(originalQuestion, recent, settings.PersonaName, botName) {
+				calledByName = true
+			} else if len(segments) > 1 {
+				for _, part := range segments {
+					if directNameCall(part.Content, recent, settings.PersonaName, botName) {
+						calledByName = true
+						break
+					}
+				}
+			}
+		}
 		decisionPayload := map[string]any{
 			"客服称呼":       personaName,
 			"QQ机器人名称":    botName,
@@ -267,6 +295,23 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			"提及了其他成员":    addressee.MentionsOther,
 			"含图片附件":      len(imageParts) > 0,
 			"图片来自同一用户上一条未答的消息": priorImage,
+		}
+		if len(segments) > 1 {
+			decisionPayload["合并分段数"] = len(segments)
+			if len(mergedSegmentTexts) > 0 {
+				decisionPayload["合并分段消息"] = mergedSegmentTexts
+			}
+		}
+		if hasPriorPeak {
+			if hint := formatPriorEmotionHint(priorPeak); hint != "" {
+				decisionPayload["前序分段已识别情绪"] = hint
+			}
+		}
+		if addressee.MentionsStaff {
+			decisionPayload["提及了人工客服或群主"] = true
+			if len(addressee.MentionedStaff) > 0 {
+				decisionPayload["被提及的人工客服或群主"] = addressee.MentionedStaff
+			}
 		}
 		if len(addressee.MentionedOthers) > 0 {
 			decisionPayload["被提及的其他成员"] = addressee.MentionedOthers
@@ -312,8 +357,13 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		if err == nil && perception.Reply == nil {
 			err = fmt.Errorf("回复判断缺少 reply 字段")
 		}
+		decisionHasEmotion := false
 		if err == nil {
 			perception.normalize(skipKB)
+			decisionHasEmotion = hasEmotionSignal(perception)
+			if decisionHasEmotion && len(priorPerceptions) > 0 {
+				perception = mergePriorPerceptions(perception, true, priorPerceptions)
+			}
 			if calledByName {
 				*perception.Reply = true
 				perception.IsChimeIn = false
@@ -328,7 +378,15 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 		} else {
 			perception.normalize(skipKB)
 		}
-		finish(formatPerceptionFinish(perception, personaName, len([]rune(unifiedPersona)), len(recent)), err)
+		stagePerception := perception
+		if !decisionHasEmotion && len(priorPerceptions) > 0 {
+			stagePerception = mergePriorPerceptions(perception, false, priorPerceptions)
+		}
+		stageDetail := formatPerceptionFinish(stagePerception, personaName, len([]rune(unifiedPersona)), len(recent))
+		if len(segments) > 1 {
+			stageDetail += fmt.Sprintf("，合并 %d 段", len(segments))
+		}
+		finish(stageDetail, err)
 		requireWebSearch = perception.NeedsWebSearch
 		if openai.IsHTTPStatus(err, 403) {
 			return a.excludeModeratedMessage(ctx, j, err)
@@ -342,11 +400,20 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
               UPDATE inbox_tasks SET status='skipped',last_error=NULL,updated_at=now() WHERE id=$2 AND status='processing'`, j.ConversationID, j.TaskID)
 			return err
 		}
+		if a.isInboxMerged(ctx, j.TaskID) {
+			a.saveMergedPerception(ctx, j.MessageID, stagePerception)
+			return nil
+		}
 		// If a binary decision model (such as typesafe) handled routing, optionally enrich emotion via aux chat.
-		if perception.TopicHint == "" && settings.Companion.RealTimeEmotion && settings.DecisionProfileID != "" {
+		enrichedEmotion := false
+		if !decisionHasEmotion && settings.Companion.RealTimeEmotion && settings.DecisionProfileID != "" {
 			if cl, _, e := a.auxJSONModel(ctx, settings, profileID, "reply_decision", len(imageParts) > 0); e == nil && cl.Provider == "typesafe" {
 				finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
-				rich := a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
+				rich, ok := a.perceiveTurnEmotion(ctx, settings, profileID, j.MessageID, j.Content, turns, mergedSegmentTexts, imageParts...)
+				if len(segments) > 1 && len(priorPerceptions) == 0 {
+					priorPerceptions = a.loadMergedPriorPerceptions(ctx, j.MessageID)
+				}
+				rich = mergePriorPerceptions(rich, ok, priorPerceptions)
 				rich.Reply = perception.Reply
 				rich.Addressee = perception.Addressee
 				rich.ReplyConfidence = perception.ReplyConfidence
@@ -355,24 +422,37 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 				rich.WeightBlockedReason = perception.WeightBlockedReason
 				rich.NeedsWebSearch = perception.NeedsWebSearch
 				rich.IsChimeIn = perception.IsChimeIn
-				if perception.SocialOnly {
+				if perception.SocialOnly && (!ok || rich.ReplyMode != "help") {
 					rich.SocialOnly = true
 				}
 				perception = rich
+				enrichedEmotion = true
 				skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0) || !agent.IsBusinessReplyMode(perception.ReplyMode, false)
 				finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
 			}
+		}
+		if !decisionHasEmotion && !enrichedEmotion && len(priorPerceptions) > 0 {
+			perception = mergePriorPerceptions(perception, false, priorPerceptions)
+		}
+		if a.isInboxMerged(ctx, j.TaskID) {
+			a.saveMergedPerception(ctx, j.MessageID, perception)
+			return nil
 		}
 	}
 	if profileID == "" {
 		return a.retryInbox(ctx, j, fmt.Errorf("no chat model configured"))
 	}
+	if a.isInboxMerged(ctx, j.TaskID) {
+		a.saveMergedPerception(ctx, j.MessageID, perception)
+		return nil
+	}
 	client, _, err := a.loadModel(ctx, profileID)
 	if err != nil {
 		return a.retryInbox(ctx, j, err)
 	}
+	initialPerceptionJSON, _ := json.Marshal(perception)
 	var runID string
-	if err = a.db.QueryRow(ctx, "INSERT INTO agent_runs(message_id) VALUES($1) RETURNING id::text", j.MessageID).Scan(&runID); err != nil {
+	if err = a.db.QueryRow(ctx, "INSERT INTO agent_runs(message_id,perception) VALUES($1,$2::jsonb) RETURNING id::text", j.MessageID, string(initialPerceptionJSON)).Scan(&runID); err != nil {
 		return a.retryInbox(ctx, j, err)
 	}
 
@@ -387,9 +467,25 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	// Stage C (private or mention-only turns): Real-time emotion & social intent perception using already-assembled history.
 	if !ranGroupDecision && settings.Companion.Enabled && settings.Companion.RealTimeEmotion && (strings.TrimSpace(j.Content) != "" || len(imageParts) > 0) {
 		finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
-		perception = a.perceivePrivateTurn(ctx, settings, profileID, j.MessageID, j.Content, turns, imageParts...)
+		rich, ok := a.perceiveTurnEmotion(ctx, settings, profileID, j.MessageID, j.Content, turns, mergedSegmentTexts, imageParts...)
+		if len(segments) > 1 && len(priorPerceptions) == 0 {
+			priorPerceptions = a.loadMergedPriorPerceptions(ctx, j.MessageID)
+		}
+		perception = mergePriorPerceptions(rich, ok, priorPerceptions)
 		skipKB = skipKB || (perception.SocialOnly && len(imageParts) == 0) || !agent.IsBusinessReplyMode(perception.ReplyMode, false)
 		finishEmotion(formatEmotionStageDetail(perception, skipKB), nil)
+		if pJSON, e := json.Marshal(perception); e == nil {
+			_, _ = a.db.Exec(ctx, "UPDATE agent_runs SET perception=$1::jsonb WHERE id=$2", string(pJSON), runID)
+		}
+		if a.isInboxMerged(ctx, j.TaskID) {
+			_, _ = a.db.Exec(ctx, "UPDATE agent_runs SET status='skipped',completed_at=now() WHERE id=$1", runID)
+			return nil
+		}
+	} else if !ranGroupDecision && len(priorPerceptions) > 0 {
+		perception = mergePriorPerceptions(perception, false, priorPerceptions)
+		if pJSON, e := json.Marshal(perception); e == nil {
+			_, _ = a.db.Exec(ctx, "UPDATE agent_runs SET perception=$1::jsonb WHERE id=$2", string(pJSON), runID)
+		}
 	}
 	businessMode := agent.IsBusinessReplyMode(perception.ReplyMode, skipKB)
 	if !businessMode {
@@ -535,6 +631,10 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 	}
 	if userContent == "" && len(imageParts) > 0 {
 		userContent = "请分析用户发送的图片并回答。"
+	}
+	if a.isInboxMerged(ctx, j.TaskID) {
+		_, _ = a.db.Exec(ctx, "UPDATE agent_runs SET status='skipped',completed_at=now() WHERE id=$1", runID)
+		return nil
 	}
 	imgCtx := a.loadConversationImageContext(ctx, j.ConversationID, j.MessageID, eventAt, turns, imageIDs)
 	if imgCtx.HistoryCount > 0 {
@@ -769,6 +869,27 @@ func needsRetrievalContext(question string) bool {
 		}
 	}
 	return strings.HasSuffix(strings.TrimRight(q, "？?。！!"), "呢")
+}
+
+func (a *App) isInboxMerged(ctx context.Context, taskID string) bool {
+	if a == nil || a.db == nil || taskID == "" {
+		return false
+	}
+	var merged bool
+	return a.db.QueryRow(ctx, "SELECT status='merged' FROM inbox_tasks WHERE id=$1", taskID).Scan(&merged) == nil && merged
+}
+
+// saveMergedPerception records an already-computed perception onto a skipped agent_run
+// so the newer anchor message in the same reply_batch can immediately inherit peak emotion.
+func (a *App) saveMergedPerception(ctx context.Context, messageID string, p TurnPerception) {
+	if a == nil || a.db == nil || messageID == "" || !hasEmotionSignal(p) {
+		return
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return
+	}
+	_, _ = a.db.Exec(ctx, "INSERT INTO agent_runs(message_id,status,perception,completed_at) VALUES($1,'skipped',$2::jsonb,now())", messageID, string(raw))
 }
 
 func rewrittenOrEmpty(query, original string) string {
