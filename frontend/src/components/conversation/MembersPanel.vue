@@ -14,6 +14,7 @@
           <span v-if="learning.targetName">融合目标：<strong>{{ learning.targetName }}</strong></span>
         </div>
         <template v-if="learning.style">
+          <p v-if="learning.job?.status === 'failed'" class="muted" style="margin: 0 0 8px; color: var(--el-color-danger)">上次重新学习没成功：{{ learning.job.error || '原因未知' }}。当前仍保留此前学到的语气。</p>
           <p class="muted" style="margin: 0 0 6px; font-size: 12px">本群提炼的客服表达习惯：</p>
           <div class="content-box">{{ learning.style }}</div>
           <template v-if="learning.absorbedStyle">
@@ -27,7 +28,7 @@
     </div>
     <div class="panel-foot">
       <span class="note">
-        <template v-if="learning?.learnedAt">参考了 {{ learning.sampleCount }} 条发言 · {{ formatTime(learning.learnedAt) }}。</template>
+        <template v-if="learning?.learnedAt">参考了 {{ learning.sampleCount }} 条发言<template v-if="learning.excludedSampleCount">（其中 {{ learning.excludedSampleCount }} 条后续已排除上下文）</template> · {{ formatTime(learning.learnedAt) }}。</template>
         只能学习机器人进群后收到的消息，QQ 不提供补拉历史记录的接口。
       </span>
       <el-button v-if="isGroup" @click="openCandidates">查看本群学到的知识</el-button>

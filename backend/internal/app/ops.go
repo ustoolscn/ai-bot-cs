@@ -193,16 +193,24 @@ func (a *App) updateMember(c *gin.Context) {
 		fail(c, 400, "invalid_request", "参数格式无效")
 		return
 	}
-	tag, err := a.db.Exec(c, "UPDATE conversation_members SET is_staff=$1 WHERE conversation_id=$2 AND platform_user_id=$3", in.IsStaff, c.Param("id"), c.Param("userId"))
-	if err != nil || tag.RowsAffected() == 0 {
+	var prevStaff bool
+	err := a.db.QueryRow(c, "SELECT is_staff FROM conversation_members WHERE conversation_id=$1 AND platform_user_id=$2", c.Param("id"), c.Param("userId")).Scan(&prevStaff)
+	if err != nil {
 		fail(c, 404, "not_found", "成员不存在")
 		return
 	}
-	_, _ = a.db.Exec(c, "DELETE FROM conversation_staff_styles WHERE conversation_id=$1", c.Param("id"))
-	if in.IsStaff {
-		a.enqueueJob(c, "staff_history", map[string]any{"conversationId": c.Param("id")}, "staff_history:"+c.Param("id"))
+	if prevStaff != in.IsStaff {
+		tag, err := a.db.Exec(c, "UPDATE conversation_members SET is_staff=$1 WHERE conversation_id=$2 AND platform_user_id=$3", in.IsStaff, c.Param("id"), c.Param("userId"))
+		if err != nil || tag.RowsAffected() == 0 {
+			fail(c, 404, "not_found", "成员不存在")
+			return
+		}
+		_, _ = a.db.Exec(c, "DELETE FROM conversation_staff_styles WHERE conversation_id=$1", c.Param("id"))
+		if in.IsStaff {
+			a.enqueueJob(c, "staff_history", map[string]any{"conversationId": c.Param("id")}, "staff_history:"+c.Param("id"))
+		}
+		a.audit(c, "conversation.member.staff", "conversation_member", c.Param("userId"), map[string]any{"conversationId": c.Param("id"), "isStaff": in.IsStaff})
 	}
-	a.audit(c, "conversation.member.staff", "conversation_member", c.Param("userId"), map[string]any{"conversationId": c.Param("id"), "isStaff": in.IsStaff})
 	ok(c, gin.H{"updated": true})
 }
 

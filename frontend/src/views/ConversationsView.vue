@@ -59,7 +59,7 @@
           </button>
         </nav>
         <Transition name="tab" mode="out-in">
-          <div :key="section" class="drawer-body">
+          <div :key="`${section}:${current.id}`" class="drawer-body">
             <ConversationSettings v-if="section === 'settings'" :conversation="current" @saved="load" />
             <MembersPanel v-else-if="section === 'members'" :conversation-id="current.id" :conversation-name="current.name" :is-group="current.type === 'group'" :bot-id="current.botId" :bot-name="current.botName" @synced="load" />
             <GroupRulesPanel v-else-if="section === 'rules'" :conversation-id="current.id" />

@@ -357,6 +357,7 @@ export interface StaffLearning {
   staff: Array<{ userId: string; displayName: string; availableMessages: number }>
   style: string
   sampleCount: number
+  excludedSampleCount?: number
   sourceMessageIds: string[]
   learnedAt: string | null
   source: string

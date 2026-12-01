@@ -140,7 +140,26 @@ func (a *App) excludeBlockedHistory(ctx context.Context, tx pgx.Tx, botID, convI
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM conversation_staff_styles WHERE conversation_id IN(SELECT conversation_id FROM conversation_members cm JOIN conversations cc ON cc.id=cm.conversation_id WHERE cc.bot_id=$1 AND cm.platform_user_id=$2 AND ($3='' OR cc.id::text=$3))`, botID, userID, convID)
+	_, err = tx.Exec(ctx, `DELETE FROM conversation_staff_styles css
+		USING conversations cc
+		WHERE css.conversation_id=cc.id
+		  AND cc.bot_id=$1
+		  AND ($3='' OR cc.id::text=$3)
+		  AND (
+		    $2 = ANY(css.staff_ids)
+		    OR EXISTS(
+		      SELECT 1 FROM conversation_members cm
+		      WHERE cm.conversation_id=css.conversation_id
+		        AND cm.platform_user_id=$2
+		        AND cm.is_staff
+		    )
+		    OR EXISTS(
+		      SELECT 1
+		      FROM jsonb_array_elements_text(css.source_message_ids) sid
+		      JOIN messages sm ON sm.id::text=sid.value
+		      WHERE sm.sender_id=$2
+		    )
+		  )`, botID, userID, convID)
 	if err != nil {
 		return err
 	}
