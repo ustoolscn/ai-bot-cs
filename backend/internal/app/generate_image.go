@@ -82,9 +82,8 @@ func (a *App) requestImage(ctx context.Context, cl *openai.Client, prompt string
 	if err != nil {
 		return nil, "", errors.New("无法读取生成的图片")
 	}
-	contentType := http.DetectContentType(data)
-	ext := imageExtension(contentType)
-	if ext == "" || len(data) > maxInboundImageSize {
+	data, contentType, _, err := normalizeQQImage(data)
+	if err != nil {
 		return nil, "", errors.New("生成的图片格式无效或超过 10 MB")
 	}
 	return data, contentType, nil

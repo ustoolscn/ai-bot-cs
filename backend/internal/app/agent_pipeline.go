@@ -536,6 +536,13 @@ func (a *App) handleInbox(ctx context.Context, j inboxJob) error {
 			}
 		}
 	}
+	if !faqMaterials && rt.screenshot == nil && rt.statusImage == nil && len(attached) > 0 {
+		hadAttached := len(attached) > 0
+		attached = a.prepareOutboundImages(ctx, attached)
+		if hadAttached && len(attached) == 0 && strings.TrimSpace(caption) == "" {
+			caption = "图片暂时无法加载，请稍后再试。"
+		}
+	}
 	if len(segments) > 1 || !businessMode || perception.IsChimeIn {
 		settings.SplitLongReplies = false
 	}
@@ -892,6 +899,9 @@ func (a *App) rewriteQuery(ctx context.Context, s agent.Settings, profileID, run
 }
 
 func (a *App) recordModelCall(ctx context.Context, runID, messageID, profileID, kind string, res domain.ChatResult, latency int64, err error) {
+	if a.db == nil {
+		return
+	}
 	scope, _ := ctx.Value(usageScopeKey{}).(usageScope)
 	images := 0
 	if kind == "image" && err == nil {
@@ -946,8 +956,12 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 	var tools []domain.ToolSpec
 	custom := map[string]customTool{}
 	requireSearch := in.client.HasWebSearch() && (in.requireWebSearch || explicitlyRequestsWebSearch(rt.question))
-	if businessActive && s.ToolsEnabled && !requireSearch {
-		tools, custom = a.availableTools(ctx, rt)
+	if s.ToolsEnabled && !requireSearch {
+		if businessActive {
+			tools, custom = a.availableTools(ctx, rt)
+		} else if !in.isChimeIn {
+			tools = a.casualTools(rt)
+		}
 	}
 	var skills []agent.SkillPrompt
 	if businessActive && s.ToolsEnabled {

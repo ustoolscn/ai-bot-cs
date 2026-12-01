@@ -318,7 +318,7 @@ func TestMVPPostgresPgvectorEndToEnd(t *testing.T) {
 		return sent == 2 && mock.QQSendCount() == 2 && mock.QQRetractionCount() == 0, err
 	})
 
-	mock.SetNextChatContent("这是图片回复。\n![结果](https://example.com/result.png)")
+	mock.SetNextChatContent("这是图片回复。\n![结果](" + imageServer.URL + "/result.png)")
 	imageBody := qqImageEventBody(t, "event-image", "message-image", "请识别这张图片", imageServer.URL+"/question.png")
 	postQQWebhook(t, client, server.URL+"/callbacks/qq/"+botID, botSecret, imageBody)
 	eventually(t, 8*time.Second, "image answer delivered to QQ", func() (bool, error) {
@@ -351,12 +351,15 @@ func TestMVPPostgresPgvectorEndToEnd(t *testing.T) {
 	if strings.Contains(fmt.Sprint(imageSend.Body["content"]), "](") || mock.QQUploadCount() != 1 {
 		t.Fatalf("expected native image with plain caption: %#v", imageSend.Body)
 	}
-	var imageMessageID string
+	var imageMessageID, imageAnswerID string
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM messages WHERE platform_message_id='message-image'`).Scan(&imageMessageID); err != nil {
 		t.Fatal(err)
 	}
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM messages WHERE direction='outbound' AND reply_to_message_id='message-image' ORDER BY created_at DESC LIMIT 1`).Scan(&imageAnswerID); err != nil {
+		t.Fatal(err)
+	}
 	imageDetail := requestJSON(t, client, http.MethodGet, server.URL+"/api/messages/"+imageMessageID, nil, http.StatusOK)
-	if !bytes.Contains(imageDetail, []byte(`"previewUrl":"/api/messages/`+imageMessageID+`/attachments/1"`)) || !bytes.Contains(imageDetail, []byte(`"previewUrl":"https://example.com/result.png"`)) || bytes.Contains(imageDetail, []byte(`storageKey`)) {
+	if !bytes.Contains(imageDetail, []byte(`"previewUrl":"/api/messages/`+imageMessageID+`/attachments/1"`)) || !bytes.Contains(imageDetail, []byte(`"previewUrl":"/api/messages/`+imageAnswerID+`/attachments/0"`)) || bytes.Contains(imageDetail, []byte(`storageKey`)) {
 		t.Fatalf("message detail did not expose safe image previews: %s", imageDetail)
 	}
 	imagePreview := requestBytes(t, client, http.MethodGet, server.URL+"/api/messages/"+imageMessageID+"/attachments/1", http.StatusOK)

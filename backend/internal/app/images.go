@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -19,13 +21,16 @@ import (
 	"ai-bot/backend/internal/agent"
 	"ai-bot/backend/internal/domain"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/image/webp"
 )
 
 var imageMarkerPattern = regexp.MustCompile(`(?i)\[IMAGE\](https://[^\s\[]+)\[/IMAGE\]`)
 
 const (
-	maxInboundImages    = 4
-	maxInboundImageSize = 10 << 20
+	maxInboundImages     = 4
+	maxInboundImageSize  = 10 << 20
+	maxImageDecodeDim    = 8192
+	maxImageDecodePixels = 25_000_000
 )
 
 func newSafeImageHTTPClient() *http.Client {
@@ -124,6 +129,45 @@ func imageExtension(contentType string) string {
 	}
 }
 
+// normalizeQQImage validates image bytes and converts WebP to PNG so QQ rich
+// media uploads only receive supported JPEG/PNG/GIF payloads.
+func normalizeQQImage(data []byte) ([]byte, string, string, error) {
+	if len(data) == 0 || len(data) > maxInboundImageSize {
+		return nil, "", "", fmt.Errorf("图片为空或超过 10 MB")
+	}
+	contentType := http.DetectContentType(data)
+	switch contentType {
+	case "image/jpeg":
+		return data, contentType, ".jpg", nil
+	case "image/png":
+		return data, contentType, ".png", nil
+	case "image/gif":
+		return data, contentType, ".gif", nil
+	case "image/webp":
+		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, "", "", fmt.Errorf("解析 WebP 图片失败: %w", err)
+		}
+		if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImageDecodeDim || cfg.Height > maxImageDecodeDim || int64(cfg.Width)*int64(cfg.Height) > maxImageDecodePixels {
+			return nil, "", "", fmt.Errorf("WebP 图片尺寸超出限制 (%dx%d)", cfg.Width, cfg.Height)
+		}
+		img, err := webp.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, "", "", fmt.Errorf("解码 WebP 图片失败: %w", err)
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			return nil, "", "", fmt.Errorf("转换 WebP 为 PNG 失败: %w", err)
+		}
+		if buf.Len() > maxInboundImageSize {
+			return nil, "", "", fmt.Errorf("转换后的 PNG 图片超过 10 MB")
+		}
+		return buf.Bytes(), "image/png", ".png", nil
+	default:
+		return nil, "", "", fmt.Errorf("QQ 不支持的图片格式 %s", contentType)
+	}
+}
+
 func (a *App) prepareMessageImages(ctx context.Context, messageID string) ([]domain.ChatContentPart, error) {
 	var raw []byte
 	if err := a.db.QueryRow(ctx, "SELECT parts FROM messages WHERE id=$1", messageID).Scan(&raw); err != nil {
@@ -206,6 +250,84 @@ func extractOutboundImage(content string) (string, []domain.ContentPart) {
 	}
 	cleaned := strings.TrimSpace(strings.Replace(content, markup, "", 1))
 	return cleaned, []domain.ContentPart{{Type: "image", URL: imageURL, ContentType: "image/*"}}
+}
+
+// prepareOutboundImages validates model-emitted external image URLs by
+// downloading, checking real MIME bytes (converting WebP to PNG), and caching
+// locally so hallucinated or non-image links never hit QQ rich-media upload.
+func (a *App) prepareOutboundImages(ctx context.Context, parts []domain.ContentPart) []domain.ContentPart {
+	if len(parts) == 0 {
+		return nil
+	}
+	client := a.imageHTTP
+	if client == nil {
+		client = newSafeImageHTTPClient()
+	}
+	valid := make([]domain.ContentPart, 0, len(parts))
+	for _, part := range parts {
+		if part.Type != "image" || part.StorageKey != "" || len(part.Data) > 0 {
+			valid = append(valid, part)
+			continue
+		}
+		if strings.TrimSpace(part.URL) == "" {
+			continue
+		}
+		data, _, _, err := downloadImage(ctx, client, part.URL)
+		if err != nil {
+			if a.log != nil {
+				a.log.Warn("outbound image URL rejected", "url", part.URL, "error", err)
+			}
+			continue
+		}
+		data, contentType, ext, err := normalizeQQImage(data)
+		if err != nil {
+			if a.log != nil {
+				a.log.Warn("outbound image format rejected", "url", part.URL, "error", err)
+			}
+			continue
+		}
+		name := outboundImageFilename(part.Filename, part.URL, ext)
+		if a.images == nil {
+			if a.log != nil {
+				a.log.Warn("outbound image storage unavailable", "url", part.URL)
+			}
+			continue
+		}
+		key, err := a.images.Save(ctx, name, data)
+		if err != nil {
+			if a.log != nil {
+				a.log.Warn("outbound image cache failed", "url", part.URL, "error", err)
+			}
+			continue
+		}
+		part.Filename = name
+		part.ContentType = contentType
+		part.StorageKey = key
+		part.SizeBytes = int64(len(data))
+		valid = append(valid, part)
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	return valid
+}
+
+func outboundImageFilename(filename, rawURL, ext string) string {
+	base := strings.TrimSpace(filename)
+	if base == "" {
+		if parsed, err := url.Parse(rawURL); err == nil {
+			base = parsed.Path
+		}
+	}
+	base = path.Base(strings.ReplaceAll(base, "\\", "/"))
+	if base == "." || base == ".." || base == "/" {
+		base = ""
+	}
+	base = strings.TrimSuffix(base, filepath.Ext(base))
+	if base == "" || base == "." || base == ".." {
+		base = "outbound"
+	}
+	return base + ext
 }
 
 func (a *App) getMessageAttachment(c *gin.Context) {

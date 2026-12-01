@@ -132,10 +132,10 @@ const privatePerceptionPrompt = `你是对话情绪与社交意图前置感知�
   "suggestHandoff": true/false
 }
 replyMode 判定标准：
-- help：明确提出新业务问题、报价查询、故障排障或追问细节（socialOnly:false）。
-- empathy：倾诉、发牢骚、抱怨肉疼，没有提出新业务问题（socialOnly:true）。
-- banter：日常闲聊、接梗、开玩笑（socialOnly:true）。
-- brief_ack：简短附和、感慨、收尾（如“好的”“收到”“得把算力钱搞回来”），即使含业务词但未提问也填 brief_ack 且 socialOnly:true。
+- help：明确提出新业务问题、报价查询、故障排障、追问细节，或要求执行具体操作/工具任务（如生图、画图、做图、查状态、生成网页，包括承接前文确认执行如“你生成吧”“帮我画一个”）（socialOnly:false）。
+- empathy：倾诉、发牢骚、抱怨肉疼，没有提出新业务问题或操作请求（socialOnly:true）。
+- banter：日常闲聊、接梗、开玩笑，没有提出新业务问题或操作请求（socialOnly:true）。
+- brief_ack：简短附和、感慨、收尾（如“好的”“收到”“得把算力钱搞回来”），即使含业务词但未提问也未要求执行操作时填 brief_ack 且 socialOnly:true。
 发现用户说反话/阴阳怪气时 sarcasm 为 true。`
 
 // perceivePrivateTurn performs a fast, non-blocking pre-reply emotion and intent prediction for DMs.

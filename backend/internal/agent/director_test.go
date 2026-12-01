@@ -170,7 +170,7 @@ func TestBuildSystemPromptModesAndOffloading(t *testing.T) {
 		t.Fatalf("expected clean 2-part system prompt, got %d", len(briefMsgs))
 	}
 	joined := strings.Join(briefMsgs, "\n")
-	for _, want := range []string{"严禁复读", "30 字以内", "简短应和"} {
+	for _, want := range []string{"严禁复读", "30 字以内", "简短应和", "严禁凭空编造图片 URL"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected %q in brief_ack system prompt:\n%s", want, joined)
 		}

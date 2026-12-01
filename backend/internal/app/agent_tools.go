@@ -54,13 +54,14 @@ type turnRuntime struct {
 }
 
 type builtinTool struct {
-	spec      domain.ToolSpec
-	needsLive bool
-	needsKB   bool
+	spec        domain.ToolSpec
+	needsLive   bool
+	needsKB     bool
+	allowCasual bool
 }
 
 var builtinTools = []builtinTool{
-	{spec: domain.ToolSpec{Name: "generate_image", Description: "根据用户的画面描述生成一张新图片，直接作为 QQ 图片回复发送。", Parameters: objSchema(map[string]any{"prompt": strProp("要生成的画面、风格及文字要求")}, "prompt")}},
+	{spec: domain.ToolSpec{Name: "generate_image", Description: "根据用户的画面描述生成一张新图片，直接作为 QQ 图片回复发送。", Parameters: objSchema(map[string]any{"prompt": strProp("要生成的画面、风格及文字要求")}, "prompt")}, allowCasual: true},
 	{spec: domain.ToolSpec{Name: "quote_previous_reply", Description: "当用户要求引用机器人此前的答复时，用上一条答复中的原文片段定位本会话内的回复，为即将发送的答复附上 QQ 原生引用。请核对返回的原文。", Parameters: objSchema(map[string]any{"excerpt": strProp("目标回复中连续出现的原文片段")}, "excerpt")}},
 	{spec: domain.ToolSpec{Name: "publish_html_page", Description: "内容较多或一两句难以解释时主动发布静态 HTML 网页，向用户发送返回的临时链接。只写可公开的信息。", Parameters: objSchema(map[string]any{"html": strProp("静态 HTML 正文及内联样式")}, "html")}},
 	{spec: domain.ToolSpec{Name: "render_html_image", Description: "把你编写的静态 HTML/CSS 排版成 PNG，直接作为本次 QQ 回复发送。可主动用图片强调信息、展示对比或表格。长内容优先发布网页。可用静态 SVG 和本地渐变绘制插画。使用内联样式或 style，按 1000px 宽排版，不使用脚本和外部资源。", Parameters: objSchema(map[string]any{"html": strProp("完整 HTML 网页或片段")}, "html")}},
@@ -178,6 +179,19 @@ func (a *App) availableTools(ctx context.Context, rt *turnRuntime) ([]domain.Too
 		}
 	}
 	return specs, custom
+}
+
+// casualTools lists non-business creative tools (such as image generation) that
+// stay available on non-chime-in casual/brief replies when enabled for the agent.
+func (a *App) casualTools(rt *turnRuntime) []domain.ToolSpec {
+	var specs []domain.ToolSpec
+	for _, t := range builtinTools {
+		if !t.allowCasual || !toolSelected(rt, t.spec.Name) {
+			continue
+		}
+		specs = append(specs, t.spec)
+	}
+	return specs
 }
 
 // executeTool runs one tool call and returns a JSON string for the model.
