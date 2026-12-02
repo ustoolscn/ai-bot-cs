@@ -158,7 +158,7 @@ replyMode 判定标准：
 
 // perceiveTurnEmotion runs pre-reply emotion and intent perception with optional merged segment metadata.
 // The boolean return distinguishes a valid model prediction from a timeout/error fallback.
-func (a *App) perceiveTurnEmotion(ctx context.Context, s agent.Settings, profileID, messageID, content string, recent []agent.Turn, mergedSegments []string, images ...domain.ChatContentPart) (TurnPerception, bool) {
+func (a *App) perceiveTurnEmotion(ctx context.Context, s agent.Settings, profileID, messageID, conversationType, currentSenderID, currentSenderName, content string, recent []agent.Turn, mergedSegments []string, images ...domain.ChatContentPart) (TurnPerception, bool) {
 	var p TurnPerception
 	p.SocialOnly = socialOnly(content)
 	p.normalize(p.SocialOnly)
@@ -169,19 +169,15 @@ func (a *App) perceiveTurnEmotion(ctx context.Context, s agent.Settings, profile
 	if err != nil {
 		return p, false
 	}
-	var recentText []string
 	start := max(0, len(recent)-4)
-	for _, t := range recent[start:] {
-		who := "用户"
-		if t.Role == "assistant" {
-			who = "你"
-		}
-		recentText = append(recentText, who+"："+agent.TruncateRunes(t.Content, 160))
-	}
+	recentText, currSpeaker := formatPerceptionRecent(conversationType, currentSenderID, currentSenderName, recent[start:])
 	reqMap := map[string]any{
 		"近期对话": recentText,
 		"当前消息": agent.TruncateRunes(content, 1000),
 		"含图片":  len(images) > 0,
+	}
+	if conversationType == "group" && currSpeaker != "" {
+		reqMap["当前发言人"] = agent.TruncateRunes(currSpeaker, 48)
 	}
 	if len(mergedSegments) > 1 {
 		trimmed := make([]string, 0, len(mergedSegments))

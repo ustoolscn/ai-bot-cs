@@ -18,7 +18,7 @@ func (a *App) stagePrivateEmotionAndMemoryRefine(ctx context.Context, t *inboxTu
 	j := t.job
 	if !t.ranGroupDecision && t.settings.Companion.Enabled && t.settings.Companion.RealTimeEmotion && (strings.TrimSpace(j.Content) != "" || len(t.imageParts) > 0) {
 		finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
-		rich, ok := a.perceiveTurnEmotion(ctx, t.settings, t.profileID, j.MessageID, j.Content, t.turns, t.mergedSegmentTexts, t.imageParts...)
+		rich, ok := a.perceiveTurnEmotion(ctx, t.settings, t.profileID, j.MessageID, j.ConversationType, t.senderID, t.senderName, j.Content, t.turns, t.mergedSegmentTexts, t.imageParts...)
 		if len(t.segments) > 1 && len(t.priorPerceptions) == 0 {
 			t.priorPerceptions = a.loadMergedPriorPerceptions(ctx, j.MessageID)
 		}
@@ -99,7 +99,7 @@ func (a *App) stageRetrieveAndRunAgent(ctx context.Context, t *inboxTurn) (bool,
 	t.query = strings.TrimSpace(j.Content)
 	if t.settings.RewriteQuery && len(t.rt.knowledgeBases) > 0 && len(t.turns) > 0 && needsRetrievalContext(t.originalQuestion) {
 		finish := a.startStage(ctx, j.MessageID, "问题改写")
-		rewritten, step := a.rewriteQuery(ctx, t.settings, t.profileID, t.runID, t.turns, t.query)
+		rewritten, step := a.rewriteQuery(ctx, t.settings, t.profileID, t.runID, j.ConversationType, t.senderID, t.senderName, t.turns, t.query)
 		if step.moderated != nil {
 			finish("", step.moderated)
 			return true, a.excludeModeratedMessage(ctx, j, step.moderated)
@@ -204,7 +204,7 @@ func (a *App) stageRetrieveAndRunAgent(ctx context.Context, t *inboxTurn) (bool,
 		summary: t.summary, memories: t.memories, groupMemories: t.bundle.GroupMemories,
 		groupVibe: t.bundle.GroupVibe, knowledge: t.kbContext, history: t.turns,
 		requireWebSearch: t.requireWebSearch, userContent: userContent,
-		imageParts: t.imageParts, imageContext: imgCtx, deadline: j.Deadline,
+		imageParts: t.imageParts, imageContext: imgCtx, priorImage: t.priorImage, deadline: j.Deadline,
 	}
 	t.out = a.runAgent(ctx, in)
 	t.steps = append(t.steps, t.out.steps...)

@@ -58,6 +58,7 @@ type CompletionState struct {
 type ChatMessage struct {
 	CompletionState `json:"-"`
 	Name            string            `json:"name,omitempty"`
+	ReplyTo         string            `json:"replyTo,omitempty"`
 	Role            string            `json:"role"`
 	Content         string            `json:"content"`
 	Parts           []ChatContentPart `json:"parts,omitempty"`

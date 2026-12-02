@@ -102,6 +102,7 @@ func threadScope(conversationType, senderID string, s agent.Settings) string {
 
 type historyRow struct {
 	id, direction, senderID, senderName, content, eventType, platformID, replyTo string
+	replyToSender, replyToName                                                   string
 	parts                                                                        []domain.ContentPart
 	staff                                                                        bool
 	at                                                                           time.Time
@@ -124,8 +125,11 @@ func (a *App) loadHistory(ctx context.Context, conversationID, currentMessageID 
 	if before.IsZero() {
 		before = time.Now().Add(time.Minute)
 	}
-	rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,m.sender_name,display_mentions(m,m.content),m.parts,m.event_type,COALESCE(m.platform_message_id,''),COALESCE(m.reply_to_message_id,''),COALESCE(cm.is_staff,false),m.event_at
-		FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+	rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,`+memberDisplayNameSQL+`,display_mentions(m,m.content),m.parts,m.event_type,COALESCE(m.platform_message_id,''),COALESCE(m.reply_to_message_id,''),COALESCE(cm.is_staff,false),m.event_at,COALESCE(ref.sender_id,''),`+memberDisplayNameSQLFor("ref", "rcm")+`
+		FROM messages m
+		LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+		LEFT JOIN messages ref ON m.direction='outbound' AND m.reply_to_message_id IS NOT NULL AND ref.channel=m.channel AND ref.bot_id=m.bot_id AND ref.conversation_id=m.conversation_id AND ref.platform_message_id=m.reply_to_message_id AND ref.direction='inbound'
+		LEFT JOIN conversation_members rcm ON rcm.conversation_id=ref.conversation_id AND rcm.platform_user_id=ref.sender_id
         LEFT JOIN messages cur ON cur.id=$2
         WHERE m.conversation_id=$1 AND `+visibleContextSQL+` AND (m.reply_batch IS NULL OR m.reply_batch IS DISTINCT FROM cur.reply_batch)
         AND (cur.id IS NULL OR (m.event_at,m.created_at,m.id)<(cur.event_at,cur.created_at,cur.id))
@@ -140,7 +144,7 @@ func (a *App) loadHistory(ctx context.Context, conversationID, currentMessageID 
 	for rows.Next() {
 		var h historyRow
 		var partsRaw []byte
-		if rows.Scan(&h.id, &h.direction, &h.senderID, &h.senderName, &h.content, &partsRaw, &h.eventType, &h.platformID, &h.replyTo, &h.staff, &h.at) == nil {
+		if rows.Scan(&h.id, &h.direction, &h.senderID, &h.senderName, &h.content, &partsRaw, &h.eventType, &h.platformID, &h.replyTo, &h.staff, &h.at, &h.replyToSender, &h.replyToName) == nil {
 			_ = json.Unmarshal(partsRaw, &h.parts)
 			hs = append(hs, h)
 		}
@@ -174,9 +178,9 @@ func (a *App) loadHistory(ctx context.Context, conversationID, currentMessageID 
 		if hasContentPart(h.parts, "image") {
 			content = strings.TrimSpace(content + " [图片]")
 		}
-		t := agent.Turn{ID: h.id, Role: "user", Name: firstNonEmpty(h.senderName, h.senderID), Content: content, Staff: h.staff, EventAt: h.at}
+		t := agent.Turn{ID: h.id, Role: "user", SenderID: h.senderID, Name: h.senderName, Content: content, Staff: h.staff, EventAt: h.at}
 		if h.direction == "outbound" {
-			t = agent.Turn{ID: h.id, Role: "assistant", Content: content, EventAt: h.at}
+			t = agent.Turn{ID: h.id, Role: "assistant", ReplyToSender: h.replyToSender, ReplyToName: h.replyToName, Content: content, EventAt: h.at}
 		}
 		turns = append(turns, t)
 	}
@@ -188,7 +192,7 @@ func (a *App) loadHistory(ctx context.Context, conversationID, currentMessageID 
 	return kept, oldest, dropped
 }
 
-func (a *App) rewriteQuery(ctx context.Context, s agent.Settings, profileID, runID string, turns []agent.Turn, query string) (string, agentStep) {
+func (a *App) rewriteQuery(ctx context.Context, s agent.Settings, profileID, runID, conversationType, currentSenderID, currentSenderName string, turns []agent.Turn, query string) (string, agentStep) {
 	step := agentStep{Type: "rewrite", Name: "问题改写", Input: query}
 	cl, auxID, err := a.auxModel(ctx, s, profileID)
 	if err != nil {
@@ -202,19 +206,11 @@ func (a *App) rewriteQuery(ctx context.Context, s agent.Settings, profileID, run
 	if len(recent) > 6 {
 		recent = recent[len(recent)-6:]
 	}
-	var b strings.Builder
-	for _, t := range recent {
-		role := "用户"
-		if t.Role == "assistant" {
-			role = "客服"
-		}
-		fmt.Fprintf(&b, "%s：%s\n", role, agent.TruncateRunes(t.Content, 300))
-	}
-	fmt.Fprintf(&b, "用户最新一句：%s", query)
+	transcript := formatRewriteTranscript(conversationType, currentSenderID, currentSenderName, recent, query)
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	started := time.Now()
-	res, err := cl.ChatWith(rctx, []domain.ChatMessage{{Role: "system", Content: agent.RewritePrompt}, {Role: "user", Content: b.String()}}, domain.ChatOptions{DisableWebSearch: true})
+	res, err := cl.ChatWith(rctx, []domain.ChatMessage{{Role: "system", Content: agent.RewritePrompt}, {Role: "user", Content: transcript}}, domain.ChatOptions{DisableWebSearch: true})
 	step.LatencyMs = time.Since(started).Milliseconds()
 	a.recordModelCall(ctx, runID, "", auxID, "rewrite", res, step.LatencyMs, err)
 	if err != nil {
@@ -270,6 +266,7 @@ type agentInput struct {
 	userContent      string
 	imageParts       []domain.ChatContentPart
 	imageContext     contextImageBundle
+	priorImage       bool
 	deadline         *time.Time
 }
 
@@ -328,34 +325,7 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 			}
 		}
 	}
-	systems := agent.BuildSystemPrompt(agent.PromptInput{Settings: s, ConversationType: rt.conversationType, ReplyMode: in.replyMode, IsChimeIn: in.isChimeIn, SocialOnly: in.socialOnly, BusinessPrompt: in.businessPrompt,
-		DirectorNotes: in.directorNotes, SenderName: rt.senderName, SenderIsStaff: in.senderIsStaff, Now: time.Now().In(chinaLocation), Summary: in.summary, Memories: in.memories,
-		GroupMemories: in.groupMemories, GroupVibe: in.groupVibe, Knowledge: in.knowledge, LiveSnapshot: live, Skills: skills, ToolsAvailable: len(tools) > 0, WebSearchAvailable: in.client.HasWebSearch(), ContextImageCount: in.imageContext.TotalCount})
-	var extraRules []string
-	if rt.recentStatus {
-		extraRules = append(extraRules, "本群已有近期网站状态答复。若被追问状态，简短提示查看群里的状态消息。不要重复指标、发状态图、调用状态技能或用联网搜索重新查状态。其他问题照常回答。")
-	}
-	if requireSearch {
-		extraRules = append(extraRules, "当前消息需要公开实时信息。本轮请使用已开启的联网搜索，依据实际检索结果回答当前问题。")
-	}
-	if len(extraRules) > 0 && len(systems) > 0 {
-		systems[len(systems)-1] = strings.TrimSpace(systems[len(systems)-1] + "\n\n" + strings.Join(extraRules, "\n"))
-	}
-	messages := make([]domain.ChatMessage, 0, len(systems)+len(in.history)+2)
-	for _, sp := range systems {
-		messages = append(messages, domain.ChatMessage{Role: "system", Content: sp})
-	}
-	messages = append(messages, historyMessagesWithImages(in.history, in.imageContext, rt.conversationType)...)
-	currContent := in.userContent
-	currParts := in.imageParts
-	if len(in.imageContext.Current) > 0 {
-		currParts = buildLabeledImageParts(in.imageContext.Current)
-		tag := formatImageTags(in.imageContext.Current)
-		if tag != "" && !strings.Contains(currContent, tag) {
-			currContent = strings.TrimSpace(currContent + " " + tag)
-		}
-	}
-	messages = append(messages, domain.ChatMessage{Role: "user", Name: firstNonEmpty(rt.senderName, rt.senderID), Content: currContent, Parts: currParts})
+	messages := buildAgentInitialMessages(in, live, skills, len(tools) > 0, requireSearch)
 
 	out := agentOutput{}
 	opts := domain.ChatOptions{RequireWebSearch: requireSearch, Tools: tools, MaxOutputTokens: s.MaxOutputTokens}

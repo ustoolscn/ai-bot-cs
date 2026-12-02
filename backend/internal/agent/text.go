@@ -27,12 +27,15 @@ func EstimateTokens(s string) int {
 
 // Turn is one message in the working-memory window.
 type Turn struct {
-	ID      string
-	Role    string // user | assistant
-	Name    string
-	Content string
-	Staff   bool
-	EventAt time.Time
+	ID            string
+	Role          string // user | assistant
+	SenderID      string
+	Name          string
+	ReplyToSender string
+	ReplyToName   string
+	Content       string
+	Staff         bool
+	EventAt       time.Time
 }
 
 // FitHistory keeps the newest turns (input is oldest→newest) whose estimated

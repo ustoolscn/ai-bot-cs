@@ -28,12 +28,13 @@ describe('message trace mapping', () => {
     vi.mocked(request).mockResolvedValue({
       id: 'legacy-message', question: '旧消息', parts: '{not-json', answerParts: { type: 'image' },
       conversationName: '测试群', botName: '机器人', status: 'completed',
-      agentRuns: [{ contextMessages: [{ role: 'user', content: '旧上下文', parts: '{}' }] }],
+      agentRuns: [{ contextMessages: [{ role: 'user', content: '旧上下文', parts: '{}' }, { role: 'assistant', replyTo: '张三', content: '已处理' }] }],
     })
 
     const detail = await api.messages.detail('legacy-message')
     expect(detail.attachments).toEqual([])
     expect(detail.answerAttachments).toEqual([])
     expect(detail.contextMessages?.[0]?.parts).toEqual([])
+    expect(detail.contextMessages?.[1]?.replyTo).toBe('张三')
   })
 })

@@ -293,5 +293,83 @@ func TestAssistantHistoryImagesAndDeepSeekCarryOver(t *testing.T) {
 		if strings.Count(string(rawJSON), `"type":"image_url"`) != 2 {
 			t.Fatalf("expected deepseek merged user message to preserve 2 history images, got: %s", rawJSON)
 		}
+		if !strings.Contains(string(rawJSON), "均非当前消息本轮新发") || !strings.Contains(string(rawJSON), "本轮未附带新图片") {
+			t.Fatalf("expected deepseek merged user message to separate history images from image-less current turn, got: %s", rawJSON)
+		}
+	})
+}
+
+func TestMultiSpeakerReplyTargetAndDeepSeekAttribution(t *testing.T) {
+	imgPart := domain.ChatContentPart{Type: "image", DataURL: "data:image/png;base64,aW1hZ2U="}
+	messages := []domain.ChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Name: "张三", Content: "[15:00] 张三: 401 报错 [图片 img_1]", Parts: []domain.ChatContentPart{{Type: "text", Text: "[图片 img_1｜发送者：张三（其他群友历史发送，非当前发言人）｜15:00]"}, imgPart}},
+		{Role: "user", Name: "李四", Content: "[15:01] 李四（当前发言人）: 怎么充值"},
+		{Role: "assistant", ReplyTo: "张三", Content: "401 请检查 Key。"},
+		{Role: "assistant", ReplyTo: "张三", Content: "补充：也可以重新生成。"},
+		{Role: "user", Name: "李四", Content: "【当前待回复群消息｜发言人：李四｜本轮未附带图片】\n李四: 我问的是微信能充吗"},
+	}
+
+	t.Run("completions inserts reply-target cue only once for interleaved assistant parts", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "可以"}}}})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "gpt-vision", time.Second)
+		if _, err := c.Chat(context.Background(), messages); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(req["messages"])
+		if strings.Count(string(raw), "（以下为机器人对 张三 的历史回复）") != 1 {
+			t.Fatalf("expected exactly one reply-target cue for multi-part assistant reply, got: %s", raw)
+		}
+	})
+
+	t.Run("responses inserts reply-target cue for interleaved assistant reply", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"output_text": "可以"})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "gpt-vision", time.Second)
+		c.UseResponses = true
+		if _, err := c.Chat(context.Background(), messages); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(req["input"])
+		if strings.Count(string(raw), "（以下为机器人对 张三 的历史回复）") != 1 {
+			t.Fatalf("expected exactly one reply-target cue in responses input, got: %s", raw)
+		}
+	})
+
+	t.Run("deepseek preserves speaker names and reply target without generic user prefix", func(t *testing.T) {
+		var req map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "可以"}}}})
+		}))
+		defer srv.Close()
+		c := New(srv.URL, "k", "deepseek-chat", time.Second)
+		if _, err := c.Chat(context.Background(), messages); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(req["messages"])
+		s := string(raw)
+		for _, want := range []string{
+			"机器人（回复 张三）：401 请检查 Key。",
+			"[15:00] 张三: 401 报错 [图片 img_1]",
+			"【当前待回复群消息｜发言人：李四｜本轮未附带图片】",
+			"当前发言人（李四）本轮未附带新图片",
+		} {
+			if !strings.Contains(s, want) {
+				t.Fatalf("deepseek payload missing %q:\n%s", want, s)
+			}
+		}
+		if strings.Contains(s, "用户：[15:00]") {
+			t.Fatalf("deepseek payload should not wrap already-labelled group line with 用户：:\n%s", s)
+		}
 	})
 }

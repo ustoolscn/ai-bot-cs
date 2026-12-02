@@ -10,7 +10,6 @@ import (
 
 	"ai-bot/backend/internal/agent"
 	"ai-bot/backend/internal/domain"
-	"ai-bot/backend/internal/openai"
 )
 
 // imageAssetRef points to the original full-resolution image stored for a
@@ -23,7 +22,9 @@ type imageAssetRef struct {
 	URL         string
 	ContentType string
 	Filename    string
+	SenderID    string
 	Sender      string
+	IsStaff     bool
 	Direction   string
 	EventAt     time.Time
 	Caption     string
@@ -99,10 +100,14 @@ func (a *App) loadConversationImageContext(
 			continue
 		}
 		seenCurrMsg[mid] = true
-		var dir, sender, content string
+		var dir, senderID, sender, content string
+		var isStaff bool
 		var at time.Time
 		var raw []byte
-		if err := a.db.QueryRow(ctx, `SELECT direction,COALESCE(NULLIF(sender_name,''),sender_id),content,event_at,parts FROM messages WHERE id=$1`, mid).Scan(&dir, &sender, &content, &at, &raw); err != nil {
+		if err := a.db.QueryRow(ctx, `SELECT m.direction,m.sender_id,`+memberDisplayNameSQL+`,COALESCE(cm.is_staff,false),display_mentions(m,m.content),m.event_at,m.parts
+			FROM messages m
+			LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+			WHERE m.id=$1`, mid).Scan(&dir, &senderID, &sender, &isStaff, &content, &at, &raw); err != nil {
 			continue
 		}
 		var parts []domain.ContentPart
@@ -132,7 +137,9 @@ func (a *App) loadConversationImageContext(
 					URL:         cached.URL,
 					ContentType: cached.ContentType,
 					Filename:    cached.Filename,
+					SenderID:    senderID,
 					Sender:      sender,
+					IsStaff:     isStaff,
 					Direction:   dir,
 					EventAt:     at,
 					Caption:     strings.TrimSpace(content),
@@ -155,8 +162,9 @@ func (a *App) loadConversationImageContext(
 	var historyEntries []loadedEntry
 	if budget > 0 {
 		cutoff := eventAt.Add(-historyImageWindow)
-		rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,COALESCE(NULLIF(m.sender_name,''),m.sender_id),display_mentions(m,m.content),m.parts,m.event_at
+		rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,`+memberDisplayNameSQL+`,COALESCE(cm.is_staff,false),display_mentions(m,m.content),m.parts,m.event_at
 			FROM messages m
+			LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
 			LEFT JOIN messages cur ON cur.id=$2
 			WHERE m.conversation_id=$1
 			  AND `+visibleContextSQL+`
@@ -173,15 +181,16 @@ func (a *App) loadConversationImageContext(
 			}
 		} else {
 			type msgRow struct {
-				id, dir, sender, content string
-				parts                    []domain.ContentPart
-				at                       time.Time
+				id, dir, senderID, sender, content string
+				isStaff                            bool
+				parts                              []domain.ContentPart
+				at                                 time.Time
 			}
 			var msgRows []msgRow
 			for rows.Next() {
 				var r msgRow
 				var raw []byte
-				if rows.Scan(&r.id, &r.dir, &r.sender, &r.content, &raw, &r.at) == nil {
+				if rows.Scan(&r.id, &r.dir, &r.senderID, &r.sender, &r.isStaff, &r.content, &raw, &r.at) == nil {
 					_ = json.Unmarshal(raw, &r.parts)
 					msgRows = append(msgRows, r)
 				}
@@ -221,7 +230,9 @@ func (a *App) loadConversationImageContext(
 							URL:         cached.URL,
 							ContentType: cached.ContentType,
 							Filename:    cached.Filename,
+							SenderID:    r.senderID,
 							Sender:      r.sender,
+							IsStaff:     r.isStaff,
 							Direction:   r.dir,
 							EventAt:     r.at,
 							Caption:     strings.TrimSpace(r.content),
@@ -268,132 +279,4 @@ func (a *App) loadConversationImageContext(
 	bundle.CurrentCount = len(currentEntries)
 	bundle.TotalCount = len(all)
 	return bundle
-}
-
-func formatImageTags(items []numberedImage) string {
-	if len(items) == 0 {
-		return ""
-	}
-	ids := make([]string, 0, len(items))
-	for _, it := range items {
-		ids = append(ids, it.Ref.ID)
-	}
-	return "[图片 " + strings.Join(ids, ", ") + "]"
-}
-
-func buildLabeledImageParts(items []numberedImage) []domain.ChatContentPart {
-	if len(items) == 0 {
-		return nil
-	}
-	parts := make([]domain.ChatContentPart, 0, len(items)*2)
-	for _, it := range items {
-		parts = append(parts,
-			domain.ChatContentPart{Type: "text", Text: fmt.Sprintf("[图片 %s]", it.Ref.ID)},
-			it.Part,
-		)
-	}
-	return parts
-}
-
-func replaceImagePlaceholder(content string, items []numberedImage) string {
-	tag := formatImageTags(items)
-	if tag == "" {
-		return content
-	}
-	if strings.Contains(content, "[图片]") {
-		return strings.Replace(content, "[图片]", tag, 1)
-	}
-	return strings.TrimSpace(content + " " + tag)
-}
-
-func historyMessagesWithImages(turns []agent.Turn, imgs contextImageBundle, conversationType string) []domain.ChatMessage {
-	out := make([]domain.ChatMessage, 0, len(turns)+1)
-	if len(imgs.Earlier) > 0 {
-		var lines []string
-		lines = append(lines, "【24小时内本会话更早的聊天图片（按时间排序，可供理解指代或作为改图参考）】")
-		for _, it := range imgs.Earlier {
-			who := it.Ref.Sender
-			if it.Ref.Direction == "outbound" {
-				who = "机器人"
-			} else if who == "" {
-				who = "用户"
-			}
-			at := it.Ref.EventAt.In(chinaLocation).Format("15:04")
-			caption := agent.TruncateRunes(it.Ref.Caption, 60)
-			if caption != "" {
-				lines = append(lines, fmt.Sprintf("- %s %s：%s [图片 %s]", at, who, caption, it.Ref.ID))
-			} else {
-				lines = append(lines, fmt.Sprintf("- %s %s：[图片 %s]", at, who, it.Ref.ID))
-			}
-		}
-		out = append(out, domain.ChatMessage{
-			Role:    "user",
-			Name:    earlierImagesMessageName,
-			Content: strings.Join(lines, "\n"),
-			Parts:   buildLabeledImageParts(imgs.Earlier),
-		})
-	}
-	for _, t := range turns {
-		attached := imgs.ByMessage[t.ID]
-		if t.Role == "assistant" {
-			text := replaceImagePlaceholder(t.Content, attached)
-			out = append(out, domain.ChatMessage{Role: "assistant", Content: text, Parts: buildLabeledImageParts(attached)})
-			continue
-		}
-		content := replaceImagePlaceholder(t.Content, attached)
-		switch {
-		case t.Staff:
-			content = "【官方客服】" + firstNonEmpty(t.Name, "客服") + ": " + content
-		case t.Name != "" && conversationType == "group":
-			content = t.Name + ": " + content
-		}
-		out = append(out, domain.ChatMessage{Role: "user", Name: t.Name, Content: content, Parts: buildLabeledImageParts(attached)})
-	}
-	return out
-}
-
-// stripHistoryImages drops historical image attachments while keeping the
-// current user turn intact, allowing text-only or strict chat models to
-// recover automatically if they reject multimodal history payloads.
-func stripHistoryImages(messages []domain.ChatMessage) ([]domain.ChatMessage, bool) {
-	lastUser := -1
-	for i, m := range messages {
-		if m.Role == "user" {
-			lastUser = i
-		}
-	}
-	changed := false
-	out := make([]domain.ChatMessage, 0, len(messages))
-	for i, m := range messages {
-		if i == lastUser {
-			out = append(out, m)
-			continue
-		}
-		if m.Role == "user" && m.Name == earlierImagesMessageName {
-			changed = true
-			continue
-		}
-		if len(m.Parts) > 0 {
-			m.Parts = nil
-			changed = true
-		}
-		out = append(out, m)
-	}
-	return out, changed
-}
-
-func isMultimodalHistoryRejected(err error) bool {
-	if openai.IsHTTPStatus(err, 413) {
-		return true
-	}
-	if !openai.IsHTTPStatus(err, 400) && !openai.IsHTTPStatus(err, 422) {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	for _, kw := range []string{"image", "vision", "multimodal", "input_image", "image_url", "too large", "payload", "media", "unsupported"} {
-		if strings.Contains(msg, kw) {
-			return true
-		}
-	}
-	return false
 }

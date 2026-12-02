@@ -59,7 +59,7 @@ func (a *App) qqMessageContext(ctx context.Context, j inboxJob, currentSenderID 
 		var who, direction, eventType, quotedSenderID, body string
 		var quotedIsStaff, hidden bool
 		err := a.db.QueryRow(ctx, `SELECT
-			CASE WHEN m.direction='outbound' AND COALESCE(m.event_type,'')<>'HUMAN_REPLY' THEN '机器人' ELSE COALESCE(NULLIF(m.sender_name,''),NULLIF(m.sender_id,''),'') END,
+			CASE WHEN m.direction='outbound' AND COALESCE(m.event_type,'')<>'HUMAN_REPLY' THEN '机器人' ELSE `+memberDisplayNameSQL+` END,
 			m.direction, COALESCE(m.event_type,''), COALESCE(m.sender_id,''), COALESCE(cm.is_staff,false), COALESCE(m.content,''), NOT (`+visibleContextSQL+`)
 			FROM messages m
 			LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
@@ -70,6 +70,9 @@ func (a *App) qqMessageContext(ctx context.Context, j inboxJob, currentSenderID 
 			details.Elements = "引用内容不可用"
 			out.QuoteTargetRole = "unknown"
 		case err == nil:
+			if direction != "outbound" || eventType == "HUMAN_REPLY" {
+				who = speakerDisplayName(who, quotedSenderID)
+			}
 			if strings.TrimSpace(body) == "" {
 				body = details.Elements
 			}

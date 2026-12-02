@@ -66,11 +66,41 @@ func TestBuildSystemPrompt(t *testing.T) {
 	s.Examples = []Example{{Question: "怎么充值", Answer: "后台钱包页就能充"}}
 	msgs := BuildSystemPrompt(PromptInput{Settings: s, ConversationType: "group", Memories: []Memory{{Content: "用的是 vip 分组"}}, Knowledge: "[1] x", ToolsAvailable: true})
 	joined := strings.Join(msgs, "\n")
-	for _, want := range []string{"120 字", "后台钱包页就能充", "vip 分组", "知识库检索结果", "调用工具"} {
+	for _, want := range []string{"120 字", "后台钱包页就能充", "vip 分组", "知识库检索结果", "调用工具", "严禁把其他群友的发言、报错、提问或图片张冠李戴"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in prompt", want)
 		}
 	}
+}
+
+func TestBuildSystemPromptImageOwnershipRules(t *testing.T) {
+	s := DefaultSettings()
+
+	t.Run("history images only explicitly warns current speaker sent no image", func(t *testing.T) {
+		msgs := BuildSystemPrompt(PromptInput{
+			Settings: s, ConversationType: "group", SenderName: "李四",
+			ContextImageCount: 2, CurrentImageCount: 0, HistoryImageCount: 2,
+		})
+		joined := strings.Join(msgs, "\n")
+		for _, want := range []string{"当前发言人（李四）本轮未发送新图片", "2 张历史图片", "绝不可把其他群友的历史图片误当成当前发言人发的图"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, joined)
+			}
+		}
+	})
+
+	t.Run("current and history images distinguishes current IDs", func(t *testing.T) {
+		msgs := BuildSystemPrompt(PromptInput{
+			Settings: s, ConversationType: "group", SenderName: "李四",
+			ContextImageCount: 3, CurrentImageCount: 1, CurrentImageIDs: []string{"img_3"}, HistoryImageCount: 2,
+		})
+		joined := strings.Join(msgs, "\n")
+		for _, want := range []string{"本轮附带了 1 张图片（img_3）", "2 张 24 小时内历史图片", "总编号 img_1～img_3"} {
+			if !strings.Contains(joined, want) {
+				t.Fatalf("missing %q in prompt:\n%s", want, joined)
+			}
+		}
+	})
 }
 
 func TestSplitKeepsStructuredReplyUnits(t *testing.T) {

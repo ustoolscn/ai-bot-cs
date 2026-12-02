@@ -625,7 +625,7 @@ func (a *App) handleOutbox(ctx context.Context, j outboxJob) error {
 	var mention, mentionName string
 	var raw []byte
 	if j.EventType == "AI_RESPONSE" && j.ConversationType == "group" && j.Sequence == 1 {
-		if err := a.db.QueryRow(ctx, `SELECT sender_id,sender_name FROM messages WHERE conversation_id=$1 AND platform_message_id=$2 AND direction='inbound'`, j.ConversationRecordID, j.ReplyTo).Scan(&mention, &mentionName); err != nil {
+		if err := a.db.QueryRow(ctx, `SELECT m.sender_id,`+memberDisplayNameSQL+` FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.conversation_id=$1 AND m.platform_message_id=$2 AND m.direction='inbound'`, j.ConversationRecordID, j.ReplyTo).Scan(&mention, &mentionName); err != nil {
 			return a.retryOutbox(ctx, j, err)
 		}
 	}

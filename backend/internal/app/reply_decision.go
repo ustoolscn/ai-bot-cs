@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"ai-bot/backend/internal/agent"
 )
 
@@ -86,6 +84,7 @@ type decisionTurn struct {
 	At         time.Time `json:"时间"`
 	Role       string    `json:"身份"`
 	Name       string    `json:"昵称,omitempty"`
+	ReplyTo    string    `json:"回复对象,omitempty"`
 	SameSender bool      `json:"与当前消息同一发言人,omitempty"`
 	Content    string    `json:"内容"`
 	Answered   bool      `json:"已有客服答复,omitempty"`
@@ -100,11 +99,14 @@ func (a *App) decisionHistory(ctx context.Context, j inboxJob, senderID string) 
 	rows, err := a.db.Query(ctx, `SELECT m.event_at,
 		CASE WHEN m.event_type='HUMAN_REPLY' OR cm.is_staff THEN '人工客服'
 		     WHEN m.direction='outbound' THEN '机器人' ELSE '群成员' END,
-		coalesce(nullif(m.sender_name,''),m.sender_id),
+		m.sender_id, `+memberDisplayNameSQL+`,
+		COALESCE(ref.sender_id,''), `+memberDisplayNameSQLFor("ref", "rcm")+`,
 		m.direction='inbound' AND m.sender_id=$3 AND m.sender_id<>'',
 		display_mentions(m,m.content), m.direction='inbound' AND `+alreadyAnsweredSQL+`, m.parts @> '[{"type":"image"}]'::jsonb
 		FROM messages m JOIN messages cur ON cur.id=$2 AND m.conversation_id=cur.conversation_id
 		LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+		LEFT JOIN messages ref ON m.direction='outbound' AND m.reply_to_message_id IS NOT NULL AND ref.channel=m.channel AND ref.bot_id=m.bot_id AND ref.conversation_id=m.conversation_id AND ref.platform_message_id=m.reply_to_message_id AND ref.direction='inbound'
+		LEFT JOIN conversation_members rcm ON rcm.conversation_id=ref.conversation_id AND rcm.platform_user_id=ref.sender_id
 		WHERE m.conversation_id=$1 AND (m.reply_batch IS NULL OR m.reply_batch IS DISTINCT FROM cur.reply_batch) AND (m.event_at,m.created_at,m.id)<(cur.event_at,cur.created_at,cur.id)
 		AND `+visibleContextSQL+`
 		AND (m.direction='inbound' OR m.status='sent')
@@ -113,13 +115,26 @@ func (a *App) decisionHistory(ctx context.Context, j inboxJob, senderID string) 
 	if err != nil {
 		return nil, err
 	}
-	turns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[decisionTurn])
-	for i := range turns {
-		turns[i].Content = agent.TruncateRunes(turns[i].Content, 300)
-		turns[i].Name = agent.TruncateRunes(turns[i].Name, 48)
+	defer rows.Close()
+	var turns []decisionTurn
+	for rows.Next() {
+		var t decisionTurn
+		var rowSenderID, rowSenderName, replySenderID, replySenderName string
+		if err := rows.Scan(&t.At, &t.Role, &rowSenderID, &rowSenderName, &replySenderID, &replySenderName, &t.SameSender, &t.Content, &t.Answered, &t.HasImage); err != nil {
+			return nil, err
+		}
+		t.Content = agent.TruncateRunes(t.Content, 300)
+		t.Name = agent.TruncateRunes(speakerDisplayName(rowSenderName, rowSenderID), 48)
+		if t.Role == "机器人" || t.Role == "人工客服" {
+			t.ReplyTo = agent.TruncateRunes(speakerDisplayName(replySenderName, replySenderID), 48)
+		}
+		turns = append(turns, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	slices.Reverse(turns)
-	return turns, err
+	return turns, nil
 }
 
 // Match whole, common vocatives. Longer requests and indirect mentions need context.

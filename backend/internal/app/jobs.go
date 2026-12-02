@@ -394,7 +394,10 @@ func (a *App) jobSummarize(ctx context.Context, conversationID, scope, until, pr
 	if !untilAt.After(coveredUntil) {
 		return nil
 	}
-	rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,m.sender_name,display_mentions(m,m.content),COALESCE(m.reply_to_message_id,''),COALESCE(m.platform_message_id,'') FROM messages m
+	rows, err := a.db.Query(ctx, `SELECT m.id::text,m.direction,m.sender_id,`+memberDisplayNameSQL+`,display_mentions(m,m.content),COALESCE(m.reply_to_message_id,''),COALESCE(m.platform_message_id,''),COALESCE(ref.sender_id,''),`+memberDisplayNameSQLFor("ref", "rcm")+` FROM messages m
+		LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
+		LEFT JOIN messages ref ON m.direction='outbound' AND m.reply_to_message_id IS NOT NULL AND ref.channel=m.channel AND ref.bot_id=m.bot_id AND ref.conversation_id=m.conversation_id AND ref.platform_message_id=m.reply_to_message_id AND ref.direction='inbound'
+		LEFT JOIN conversation_members rcm ON rcm.conversation_id=ref.conversation_id AND rcm.platform_user_id=ref.sender_id
 		WHERE m.conversation_id=$1 AND m.event_at>$2 AND m.event_at<$3 AND m.content<>'' AND m.context_excluded=false ORDER BY m.event_at LIMIT 300`, conversationID, coveredUntil, untilAt)
 	if err != nil {
 		return err
@@ -403,8 +406,8 @@ func (a *App) jobSummarize(ctx context.Context, conversationID, scope, until, pr
 	var latest string
 	mine := map[string]bool{}
 	for rows.Next() {
-		var id, dir, sid, name, content, replyTo, pid string
-		if rows.Scan(&id, &dir, &sid, &name, &content, &replyTo, &pid) != nil {
+		var id, dir, sid, name, content, replyTo, pid, refSenderID, refName string
+		if rows.Scan(&id, &dir, &sid, &name, &content, &replyTo, &pid, &refSenderID, &refName) != nil {
 			continue
 		}
 		if scope != "" {
@@ -421,8 +424,11 @@ func (a *App) jobSummarize(ctx context.Context, conversationID, scope, until, pr
 		role := "用户"
 		if dir == "outbound" {
 			role = "客服"
-		} else if name != "" {
-			role = "用户(" + name + ")"
+			if target := speakerDisplayName(refName, refSenderID); target != "" {
+				role = "客服(回复 " + target + ")"
+			}
+		} else if display := speakerDisplayName(name, sid); display != "" {
+			role = "用户(" + display + ")"
 		}
 		latest = id
 		lines = append(lines, role+"："+agent.TruncateRunes(content, 300))
@@ -527,17 +533,17 @@ func (a *App) mineStaffAnswer(ctx context.Context, messageID string, forced bool
 	if !hasImage && len([]rune(strings.TrimSpace(content))) < 6 {
 		return nil
 	}
-	rows, err := a.db.Query(ctx, `SELECT direction,sender_name,content,event_type FROM messages WHERE conversation_id=$1 AND (event_at,created_at,id)<(SELECT event_at,created_at,id FROM messages WHERE id=$3) AND event_at>$2::timestamptz-interval '2 hours' AND content<>'' AND NOT context_excluded ORDER BY event_at DESC LIMIT 15`, convID, eventAt, turns[0].id)
+	rows, err := a.db.Query(ctx, `SELECT m.direction,m.sender_id,`+memberDisplayNameSQL+`,display_mentions(m,m.content),m.event_type FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.conversation_id=$1 AND (m.event_at,m.created_at,m.id)<(SELECT event_at,created_at,id FROM messages WHERE id=$3) AND m.event_at>$2::timestamptz-interval '2 hours' AND m.content<>'' AND NOT m.context_excluded ORDER BY m.event_at DESC LIMIT 15`, convID, eventAt, turns[0].id)
 	if err != nil {
 		return err
 	}
 	var lines []string
 	for rows.Next() {
-		var dir, name, text, et string
-		if rows.Scan(&dir, &name, &text, &et) != nil {
+		var dir, sid, name, text, et string
+		if rows.Scan(&dir, &sid, &name, &text, &et) != nil {
 			continue
 		}
-		who := firstNonEmpty(name, "用户")
+		who := firstNonEmpty(speakerDisplayName(name, sid), "用户")
 		if dir == "outbound" {
 			who = "机器人"
 		}

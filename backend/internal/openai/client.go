@@ -116,56 +116,6 @@ func (c *Client) ChatWith(ctx context.Context, messages []domain.ChatMessage, op
 	return c.completionsChat(ctx, messages, opts)
 }
 
-// Group history can begin mid-reply and contains independent speakers. Encode
-// it as a labelled transcript in the current user turn. Keep this turn's
-// assistant calls, reasoning and tool results as native protocol messages.
-func deepSeekMessages(messages []domain.ChatMessage) []domain.ChatMessage {
-	current := -1
-	for i, m := range messages {
-		if m.Role == "user" {
-			current = i
-		}
-	}
-	if current < 0 {
-		return messages
-	}
-	var instructions []string
-	var history []string
-	var historyParts []domain.ChatContentPart
-	for _, m := range messages[:current] {
-		switch m.Role {
-		case "system", "developer":
-			instructions = append(instructions, m.Content)
-		case "assistant":
-			history = append(history, "机器人："+m.Content)
-			if len(m.Parts) > 0 {
-				historyParts = append(historyParts, m.Parts...)
-			}
-		case "user":
-			history = append(history, "用户："+m.Content)
-			if len(m.Parts) > 0 {
-				historyParts = append(historyParts, m.Parts...)
-			}
-		}
-	}
-	out := make([]domain.ChatMessage, 0, len(messages))
-	if len(instructions) > 0 {
-		out = append(out, domain.ChatMessage{Role: "system", Content: strings.Join(instructions, "\n\n")})
-	}
-	user := messages[current]
-	if len(history) > 0 {
-		user.Content = "近期聊天记录（仅作背景）：\n" + strings.Join(history, "\n") + "\n\n当前消息：\n" + user.Content
-	}
-	if len(historyParts) > 0 {
-		combined := make([]domain.ChatContentPart, 0, len(historyParts)+len(user.Parts))
-		combined = append(combined, historyParts...)
-		combined = append(combined, user.Parts...)
-		user.Parts = combined
-	}
-	out = append(out, user)
-	return append(out, messages[current+1:]...)
-}
-
 func (c *Client) completionsChat(ctx context.Context, messages []domain.ChatMessage, opts domain.ChatOptions) (domain.ChatResult, error) {
 	type fnCall struct {
 		Name      string `json:"name"`
@@ -193,7 +143,26 @@ func (c *Client) completionsChat(ctx context.Context, messages []domain.ChatMess
 		ToolCalls       []toolCall      `json:"tool_calls"`
 	}
 	chatMessages := make([]requestMsg, 0, len(messages))
+	lastUserSpeaker := ""
+	lastAssistantReplyTo := ""
 	for _, m := range messages {
+		if m.Role == "assistant" {
+			target := strings.TrimSpace(m.ReplyTo)
+			if target != "" && target != lastUserSpeaker && target != lastAssistantReplyTo {
+				chatMessages = append(chatMessages, requestMsg{
+					Role:    "user",
+					Content: fmt.Sprintf("（以下为机器人对 %s 的历史回复）", target),
+				})
+			}
+			lastUserSpeaker = ""
+			lastAssistantReplyTo = target
+		} else if m.Role == "user" {
+			lastUserSpeaker = strings.TrimSpace(m.Name)
+			lastAssistantReplyTo = ""
+		} else {
+			lastUserSpeaker = ""
+			lastAssistantReplyTo = ""
+		}
 		if m.Role == "assistant" && hasImageParts(m.Parts) {
 			rm := requestMsg{Reasoning: m.Reasoning, ServerToolCalls: m.ServerToolCalls, Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
 			for _, tc := range m.ToolCalls {
@@ -202,7 +171,7 @@ func (c *Client) completionsChat(ctx context.Context, messages []domain.ChatMess
 			chatMessages = append(chatMessages, rm)
 			chatMessages = append(chatMessages, requestMsg{
 				Role:    "user",
-				Content: completionContent(domain.ChatMessage{Role: "user", Content: "以上机器人消息附带的图片：", Parts: m.Parts}),
+				Content: completionContent(domain.ChatMessage{Role: "user", Content: "【系统附注】以下图片为上一条机器人回复附带，并非群友发送：", Parts: m.Parts}),
 			})
 			continue
 		}
@@ -330,6 +299,8 @@ func (c *Client) completionsChat(ctx context.Context, messages []domain.ChatMess
 func (c *Client) responsesChat(ctx context.Context, messages []domain.ChatMessage, opts domain.ChatOptions) (domain.ChatResult, error) {
 	input := make([]map[string]any, 0, len(messages))
 	instructions := make([]string, 0, 2)
+	lastUserSpeaker := ""
+	lastAssistantReplyTo := ""
 	for _, message := range messages {
 		switch message.Role {
 		case "system", "developer":
@@ -338,6 +309,8 @@ func (c *Client) responsesChat(ctx context.Context, messages []domain.ChatMessag
 			}
 			continue
 		case "tool":
+			lastUserSpeaker = ""
+			lastAssistantReplyTo = ""
 			input = append(input, map[string]any{"type": "function_call_output", "call_id": message.ToolCallID, "output": message.Content})
 			continue
 		}
@@ -345,13 +318,27 @@ func (c *Client) responsesChat(ctx context.Context, messages []domain.ChatMessag
 		if role != "assistant" {
 			role = "user"
 		}
+		if role == "assistant" {
+			target := strings.TrimSpace(message.ReplyTo)
+			if target != "" && target != lastUserSpeaker && target != lastAssistantReplyTo {
+				input = append(input, map[string]any{
+					"role":    "user",
+					"content": fmt.Sprintf("（以下为机器人对 %s 的历史回复）", target),
+				})
+			}
+			lastUserSpeaker = ""
+			lastAssistantReplyTo = target
+		} else {
+			lastUserSpeaker = strings.TrimSpace(message.Name)
+			lastAssistantReplyTo = ""
+		}
 		if role == "assistant" && hasImageParts(message.Parts) {
 			if strings.TrimSpace(message.Content) != "" {
 				input = append(input, map[string]any{"role": "assistant", "content": message.Content})
 			}
 			input = append(input, map[string]any{
 				"role":    "user",
-				"content": responsesContent(domain.ChatMessage{Role: "user", Content: "以上机器人消息附带的图片：", Parts: message.Parts}),
+				"content": responsesContent(domain.ChatMessage{Role: "user", Content: "【系统附注】以下图片为上一条机器人回复附带，并非群友发送：", Parts: message.Parts}),
 			})
 			for _, tc := range message.ToolCalls {
 				input = append(input, map[string]any{"type": "function_call", "call_id": tc.ID, "name": tc.Name, "arguments": tc.Arguments})

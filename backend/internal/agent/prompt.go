@@ -55,6 +55,10 @@ type PromptInput struct {
 	ToolsAvailable     bool
 	WebSearchAvailable bool
 	ContextImageCount  int
+	CurrentImageCount  int
+	CurrentImageIDs    []string
+	HistoryImageCount  int
+	PriorImageAttached bool
 }
 
 // BuildSystemPrompt assembles a clean two-part system prompt:
@@ -124,7 +128,7 @@ func BuildSystemPrompt(in PromptInput) []string {
 		fmt.Fprintf(&p2, "当前时间：%s。", in.Now.Format("2006-01-02 15:04"))
 	}
 	if in.ConversationType == "group" {
-		p2.WriteString("\n- 群聊聚焦：群里多人发言，只回应当前消息的意图；历史用于理解指代或追问，换话题或反馈前文时不重答历史问题。")
+		p2.WriteString("\n- 群聊聚焦与身份铁律：群里多人交替发言，每条历史消息和每张图片均已明确标注发送者。你只能针对【当前待回复群消息】中“当前发言人”本人的意图作答；历史仅用于理解指代或追问，换话题或反馈前文时不重答历史问题。严禁把其他群友的发言、报错、提问或图片张冠李戴到当前发言人头上！回复时直接输出自然正文，不要模仿历史记录中的时间、发言人前缀或标签。")
 	}
 	if in.SenderName != "" {
 		fmt.Fprintf(&p2, "\n- 当前发言人：%s", in.SenderName)
@@ -133,8 +137,39 @@ func BuildSystemPrompt(in PromptInput) []string {
 		}
 		p2.WriteString("。")
 	}
-	if in.ContextImageCount > 0 {
-		fmt.Fprintf(&p2, "\n- 对话图片上下文：本轮附带了最近 24 小时内的 %d 张会话图片（编号 img_1～img_%d），可直接查看其内容；如需基于其中某张或某几张图片进行图生图、改图、合成或局部重绘，请调用 generate_image 并在 reference_images / mask_image 中传入对应编号。", in.ContextImageCount, in.ContextImageCount)
+	totalImages := in.ContextImageCount
+	if totalImages == 0 {
+		totalImages = in.CurrentImageCount + in.HistoryImageCount
+	}
+	if totalImages > 0 {
+		switch {
+		case in.CurrentImageCount == 0 && in.HistoryImageCount > 0:
+			who := "当前发言人"
+			if in.SenderName != "" {
+				who = fmt.Sprintf("当前发言人（%s）", in.SenderName)
+			}
+			fmt.Fprintf(&p2, "\n- 对话图片上下文：%s本轮未发送新图片；上下文中另有最近 24 小时内的 %d 张历史图片（编号 img_1～img_%d），每张图片均已标注实际发送者与时间。请严格核对每张图片的发送者，绝不可把其他群友的历史图片误当成当前发言人发的图来回应；仅当当前发言人明确提及、追问或要求基于某张历史图片改图时，才参考其内容或调用 generate_image 传入对应编号。", who, in.HistoryImageCount, totalImages)
+		case in.CurrentImageCount > 0 && in.HistoryImageCount > 0:
+			currDesc := fmt.Sprintf("%d 张图片", in.CurrentImageCount)
+			if len(in.CurrentImageIDs) > 0 {
+				currDesc += "（" + strings.Join(in.CurrentImageIDs, ", ") + "）"
+			}
+			if in.PriorImageAttached {
+				currDesc += "（来自该发言人上一条未答消息）"
+			}
+			fmt.Fprintf(&p2, "\n- 对话图片上下文：当前发言人本轮附带了 %s，上下文中另有 %d 张 24 小时内历史图片（总编号 img_1～img_%d），每张图片均已标注发送者。请优先聚焦当前发言人本轮附带的图片，严禁将其他群友的历史图片与当前发言人混淆；如需改图/合成/局部重绘，请调用 generate_image 在 reference_images / mask_image 中传入准确编号。", currDesc, in.HistoryImageCount, totalImages)
+		case in.CurrentImageCount > 0:
+			currDesc := fmt.Sprintf("%d 张图片", in.CurrentImageCount)
+			if len(in.CurrentImageIDs) > 0 {
+				currDesc += "（" + strings.Join(in.CurrentImageIDs, ", ") + "）"
+			}
+			if in.PriorImageAttached {
+				currDesc += "（来自该发言人上一条未答消息）"
+			}
+			fmt.Fprintf(&p2, "\n- 对话图片上下文：当前发言人本轮附带了 %s，可直接查看其内容；如需基于图片进行图生图、改图、合成或局部重绘，请调用 generate_image 并在 reference_images / mask_image 中传入对应编号。", currDesc)
+		default:
+			fmt.Fprintf(&p2, "\n- 对话图片上下文：上下文附带了最近 24 小时内的 %d 张会话图片（编号 img_1～img_%d），每张图片均已标注发送者，请核对发送者后再参考；如需改图/合成/局部重绘，请调用 generate_image 并在 reference_images / mask_image 中传入对应编号。", totalImages, totalImages)
+		}
 	}
 
 	if dn := strings.TrimSpace(in.DirectorNotes); dn != "" {
@@ -235,8 +270,9 @@ const StaffStyleMergePrompt = `你是 AI 客服人格编辑。你将收到某个
 4. 控制在 500 字以内，直接输出融合后的完整风格提示词正文，不要加解释或标题。`
 
 // RewritePrompt asks a model to rewrite the latest message into a standalone query.
-const RewritePrompt = `你负责把客服对话中用户的最新一句话改写成一个可以独立理解、适合检索知识库的问题。
+const RewritePrompt = `你负责把客服对话中【当前发言人】的最新一句话改写成一个可以独立理解、适合检索知识库的问题。
 要求：补全省略的主语/对象（如模型名、分组、报错），保持原意，不要回答问题。
+如果是群聊多人对话，必须严格区分不同发言人：优先依据【当前发言人】自己此前的发言及客服对他的回复补全指代，严禁把其他群友的话题或报错张冠李戴到当前发言人头上（除非当前发言人明确提及他人问题）。
 如果最新一句本身已经完整，或只是寒暄，原样输出。只输出改写后的这一句话。`
 
 // SummaryPrompt asks a model to update a rolling conversation summary.

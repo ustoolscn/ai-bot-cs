@@ -225,7 +225,10 @@ const contextView = computed(() => {
   const list = m?.contextMessages || []
   const lastUser = list.map(x => x.role).lastIndexOf('user')
   return list.map(message => ({ ...message, content: mentions(message.content, m?.mentionNames) })).map((message, index) => {
-    if (message.role === 'assistant') return { ...message, speaker: message.name || m?.botName || '助手', text: message.content }
+    if (message.role === 'assistant') {
+      const base = message.name || m?.botName || '助手'
+      return { ...message, speaker: message.replyTo ? `${base} → ${message.replyTo}` : base, text: message.content }
+    }
     if (message.role !== 'user') return { ...message, speaker: roleText(message.role), text: message.content }
     if (message.name) return { ...message, speaker: message.name, text: message.content.replace(speakerPrefix, '') }
     const hit = message.content.match(speakerPrefix)

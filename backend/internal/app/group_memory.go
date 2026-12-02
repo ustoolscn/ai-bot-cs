@@ -69,8 +69,8 @@ func (a *App) jobGroupDigest(ctx context.Context, conversationID string) error {
 	if cursor != nil {
 		since = *cursor
 	}
-	rows, err := a.db.Query(ctx, `SELECT m.direction,COALESCE(NULLIF(m.sender_name,''),m.sender_id,'群友'),display_mentions(m,m.content),m.event_at
-		FROM messages m WHERE m.conversation_id=$1 AND m.event_at>$2 AND NOT m.context_excluded
+	rows, err := a.db.Query(ctx, `SELECT m.direction,m.sender_id,`+memberDisplayNameSQL+`,display_mentions(m,m.content),m.event_at
+		FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.conversation_id=$1 AND m.event_at>$2 AND NOT m.context_excluded
 		AND m.content<>''
 		ORDER BY m.event_at DESC LIMIT 60`, conversationID, since)
 	if err != nil {
@@ -79,13 +79,13 @@ func (a *App) jobGroupDigest(ctx context.Context, conversationID string) error {
 	var lines []string
 	var newestAt time.Time
 	for rows.Next() {
-		var dir, name, content string
+		var dir, sid, name, content string
 		var at time.Time
-		if rows.Scan(&dir, &name, &content, &at) == nil {
+		if rows.Scan(&dir, &sid, &name, &content, &at) == nil {
 			if at.After(newestAt) {
 				newestAt = at
 			}
-			who := name
+			who := firstNonEmpty(speakerDisplayName(name, sid), "群友")
 			if dir == "outbound" {
 				who = "机器人"
 			}

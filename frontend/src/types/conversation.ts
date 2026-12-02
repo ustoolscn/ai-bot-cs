@@ -94,6 +94,7 @@ export interface MessageTimeline {
 
 export interface ContextMessage {
   name?: string
+  replyTo?: string
   role: 'system' | 'developer' | 'user' | 'assistant' | string
   content: string
   parts?: MessageAttachment[]

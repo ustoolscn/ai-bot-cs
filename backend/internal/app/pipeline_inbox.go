@@ -131,7 +131,7 @@ func (a *App) stagePrecheckAndSegments(ctx context.Context, t *inboxTurn) (bool,
 	t.settings, t.instructions, t.profileID = settings, instructions, profileID
 
 	var alreadyReplied bool
-	err = a.db.QueryRow(ctx, `SELECT m.sender_id,m.sender_name,m.event_at,COALESCE(cm.is_staff,false),b.name,`+alreadyAnsweredSQL+` FROM messages m JOIN bots b ON b.id=m.bot_id LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.id=$1`, j.MessageID).Scan(&t.senderID, &t.senderName, &t.eventAt, &t.isStaff, &t.botName, &alreadyReplied)
+	err = a.db.QueryRow(ctx, `SELECT m.sender_id,`+memberDisplayNameSQL+`,m.event_at,COALESCE(cm.is_staff,false),b.name,`+alreadyAnsweredSQL+` FROM messages m JOIN bots b ON b.id=m.bot_id LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.id=$1`, j.MessageID).Scan(&t.senderID, &t.senderName, &t.eventAt, &t.isStaff, &t.botName, &alreadyReplied)
 	if err != nil {
 		finishCheck("", err)
 		return true, a.retryInbox(ctx, *j, err)
@@ -401,7 +401,7 @@ func (a *App) stageGroupReplyDecision(ctx context.Context, t *inboxTurn) (bool, 
 	if !decisionHasEmotion && t.settings.Companion.RealTimeEmotion && t.settings.DecisionProfileID != "" {
 		if cl, _, e := a.auxJSONModel(ctx, t.settings, t.profileID, "reply_decision", len(t.imageParts) > 0); e == nil && cl.Provider == "typesafe" {
 			finishEmotion := a.startStage(ctx, j.MessageID, "情绪与意图感知")
-			rich, ok := a.perceiveTurnEmotion(ctx, t.settings, t.profileID, j.MessageID, j.Content, t.turns, t.mergedSegmentTexts, t.imageParts...)
+			rich, ok := a.perceiveTurnEmotion(ctx, t.settings, t.profileID, j.MessageID, j.ConversationType, t.senderID, t.senderName, j.Content, t.turns, t.mergedSegmentTexts, t.imageParts...)
 			if len(t.segments) > 1 && len(t.priorPerceptions) == 0 {
 				t.priorPerceptions = a.loadMergedPriorPerceptions(ctx, j.MessageID)
 			}
@@ -454,7 +454,7 @@ func buildGroupDecisionPayload(
 		"近期群聊":            recent,
 		"当前消息":            agent.TruncateRunes(j.Content, 3000),
 		"当前消息时间":          t.eventAt,
-		"当前发言人":           agent.TruncateRunes(firstNonEmpty(t.senderName, t.senderID), 48),
+		"当前发言人":           agent.TruncateRunes(speakerDisplayName(t.senderName, t.senderID), 48),
 		"当前发言人是人工客服":      t.isStaff,
 		"被直接提及":           mentioned,
 		"提及了其他成员":         addressee.MentionsOther,

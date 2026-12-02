@@ -124,7 +124,7 @@ func (a *App) listMessages(c *gin.Context) {
 			OR m.status='failed'
 		)`
 	}
-	query := `SELECT message_mention_names(m,` + messageMentionText + `) AS "mentionNames",` + messageSenderColumns + `,m.id::text,m.content AS question,m.parts,m.sender_name AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",
+	query := `SELECT message_mention_names(m,` + messageMentionText + `) AS "mentionNames",` + messageSenderColumns + `,m.id::text,m.content AS question,m.parts,` + memberDisplayNameSQL + ` AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",
 		m.platform_message_id AS "platformMessageId",c.name AS "conversationName",b.name AS "botName",
 		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",COALESCE((SELECT jsonb_agg(jsonb_build_object('id',x.id::text,'parts',x.parts) ORDER BY x.created_at ASC,x.event_at ASC,x.id ASC) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'[]'::jsonb) AS "answerReplies",` + handoffStatusColumns + `, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
 		COALESCE(mp.name,mp.model,'') AS model,` + messageUsageColumns + `,
@@ -138,6 +138,7 @@ func (a *App) listMessages(c *gin.Context) {
 	FROM messages m LEFT JOIN inbox_tasks t ON t.message_id=m.id
 	JOIN conversations c ON c.id=m.conversation_id
 	JOIN bots b ON b.id=m.bot_id
+	LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
  ` + handoffStatusJoin + `
  LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
 	` + messageUsageJoin + `
@@ -165,7 +166,7 @@ func (a *App) listMessages(c *gin.Context) {
 
 func (a *App) getMessage(c *gin.Context) {
 	var msg map[string]any
-	rows, err := a.db.Query(c, `SELECT message_mention_names(m,concat_ws(' ',`+messageMentionText+`,(SELECT string_agg(r.context_messages::text,' ') FROM agent_runs r WHERE r.message_id=m.id))) AS "mentionNames",`+messageSenderColumns+`,message_timeline(m) AS timeline,m.id::text,m.content AS question,m.parts,m.sender_name AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",m.raw_event AS "rawEvent",
+	rows, err := a.db.Query(c, `SELECT message_mention_names(m,concat_ws(' ',`+messageMentionText+`,(SELECT string_agg(r.context_messages::text,' ') FROM agent_runs r WHERE r.message_id=m.id))) AS "mentionNames",`+messageSenderColumns+`,message_timeline(m) AS timeline,m.id::text,m.content AS question,m.parts,`+memberDisplayNameSQL+` AS "senderName",m.event_type AS "eventType",m.event_at AS "eventAt",m.raw_event AS "rawEvent",
 		m.platform_message_id AS "platformMessageId",c.name AS "conversationName",b.name AS "botName",
 		COALESCE((SELECT string_agg(x.content, E'\n\n' ORDER BY x.event_at) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.event_type IN ('AI_RESPONSE','HUMAN_REPLY') AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'') AS answer,om.id::text AS "answerId",COALESCE(om.parts,'[]'::jsonb) AS "answerParts",COALESCE((SELECT jsonb_agg(jsonb_build_object('id',x.id::text,'parts',x.parts) ORDER BY x.created_at ASC,x.event_at ASC,x.id ASC) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.direction='outbound' AND x.status<>'merged' AND x.reply_to_message_id=m.platform_message_id),'[]'::jsonb) AS "answerReplies",`+handoffStatusColumns+`, COALESCE(CASE WHEN t.status='merged' THEN t.status END,hs.state,ar.status,t.status,(SELECT status FROM group_reviews WHERE message_id=m.id)) AS status,
 		COALESCE(mp.name,mp.model,'') AS model,`+messageUsageColumns+`,
@@ -179,6 +180,7 @@ func (a *App) getMessage(c *gin.Context) {
 	FROM messages m LEFT JOIN inbox_tasks t ON t.message_id=m.id
 	JOIN conversations c ON c.id=m.conversation_id
 	JOIN bots b ON b.id=m.bot_id
+	LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id
  `+handoffStatusJoin+`
  LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
 	`+messageUsageJoin+`

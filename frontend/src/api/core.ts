@@ -99,6 +99,8 @@ type BackendConversation = {
 type BackendContextMessage = {
   name?: string
   Name?: string
+  replyTo?: string
+  ReplyTo?: string
   role?: string
   Role?: string
   content?: string
@@ -235,6 +237,7 @@ function mapMessage(item: BackendMessage): MessageRecord {
   const run = item.agentRuns?.[0]
   const contextMessages = (run?.contextMessages || []).map(message => ({
     name: message.name || message.Name || undefined,
+    replyTo: message.replyTo || message.ReplyTo || undefined,
     role: message.role || message.Role || 'user',
     content: message.content || message.Content || '',
     parts: mapMessageParts(message.parts || message.Parts || []),
