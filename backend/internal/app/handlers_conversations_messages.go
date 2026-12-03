@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const conversationIdentity = `coalesce(
@@ -18,11 +17,11 @@ const conversationIdentity = `coalesce(
  coalesce(CASE WHEN c.type='private' THEN (SELECT qq_avatar FROM conversation_members WHERE conversation_id=c.id AND platform_user_id=c.platform_id) ELSE c.qq_group_info->>'group_avatar' END,'') AS avatar`
 
 func (a *App) listConversations(c *gin.Context) {
-	queryList(c, a, `SELECT c.image_daily_limit AS "imageDailyLimit",c.id::text,c.bot_id::text AS "botId",c.service_id::text AS "serviceId",c.channel,c.platform_id AS "platformId",c.type,`+conversationIdentity+`,c.enabled,c.trigger_mode AS "triggerMode",c.context_limit AS "contextLimit",c.system_prompt AS "systemPrompt",c.chat_profile_id::text AS "chatProfileId",b.name AS "botName",ARRAY(SELECT ck.knowledge_base_id::text FROM conversation_knowledge_bases ck WHERE ck.conversation_id=c.id) AS "knowledgeBaseIds",c.updated_at AS "updatedAt",latest.preview AS "lastMessage",COALESCE(ms.message_count,0) AS "messageCount",CASE WHEN c.type='private' THEN GREATEST(COALESCE(cm.member_count,0),1) ELSE COALESCE(cm.member_count,0) END AS "memberCount",COALESCE(ms.has_full_message_events,false) AS "hasFullMessageEvents" FROM conversations c JOIN bots b ON b.id=c.bot_id LEFT JOIN LATERAL (SELECT count(*) AS message_count,bool_or(event_type='GROUP_MESSAGE_CREATE') AS has_full_message_events FROM messages WHERE conversation_id=c.id) ms ON true LEFT JOIN LATERAL (SELECT count(*) AS member_count FROM conversation_members WHERE conversation_id=c.id AND active) cm ON true LEFT JOIN LATERAL (SELECT m.event_at,jsonb_build_object('content',left(m.content,200),'direction',m.direction,'senderName',coalesce(nullif(m.sender_name,''),CASE WHEN m.direction='outbound' THEN b.name ELSE 'QQ用户' END),'at',m.event_at,'mentionNames',message_mention_names(m,left(m.content,200))) AS preview FROM messages m WHERE m.conversation_id=c.id ORDER BY m.event_at DESC,m.id DESC LIMIT 1) latest ON true WHERE NOT c.bot_removed ORDER BY latest.event_at DESC NULLS LAST,c.updated_at DESC`)
+	queryList(c, a, `SELECT c.image_daily_limit AS "imageDailyLimit",c.id::text,c.bot_id::text AS "botId",coalesce(s.name,'') AS "serviceName",c.channel,c.platform_id AS "platformId",c.type,`+conversationIdentity+`,c.enabled,c.trigger_mode AS "triggerMode",c.context_limit AS "contextLimit",c.system_prompt AS "systemPrompt",c.chat_profile_id::text AS "chatProfileId",b.name AS "botName",ARRAY(SELECT ck.knowledge_base_id::text FROM conversation_knowledge_bases ck WHERE ck.conversation_id=c.id) AS "knowledgeBaseIds",c.updated_at AS "updatedAt",latest.preview AS "lastMessage",COALESCE(ms.message_count,0) AS "messageCount",CASE WHEN c.type='private' THEN GREATEST(COALESCE(cm.member_count,0),1) ELSE COALESCE(cm.member_count,0) END AS "memberCount",COALESCE(ms.has_full_message_events,false) AS "hasFullMessageEvents" FROM conversations c JOIN bots b ON b.id=c.bot_id LEFT JOIN bot_services s ON s.bot_id=c.bot_id LEFT JOIN LATERAL (SELECT count(*) AS message_count,bool_or(event_type='GROUP_MESSAGE_CREATE') AS has_full_message_events FROM messages WHERE conversation_id=c.id) ms ON true LEFT JOIN LATERAL (SELECT count(*) AS member_count FROM conversation_members WHERE conversation_id=c.id AND active) cm ON true LEFT JOIN LATERAL (SELECT m.event_at,jsonb_build_object('content',left(m.content,200),'direction',m.direction,'senderName',coalesce(nullif(m.sender_name,''),CASE WHEN m.direction='outbound' THEN b.name ELSE 'QQ用户' END),'at',m.event_at,'mentionNames',message_mention_names(m,left(m.content,200))) AS preview FROM messages m WHERE m.conversation_id=c.id ORDER BY m.event_at DESC,m.id DESC LIMIT 1) latest ON true WHERE NOT c.bot_removed ORDER BY latest.event_at DESC NULLS LAST,c.updated_at DESC`)
 }
 
 func (a *App) getConversation(c *gin.Context) {
-	rows, err := a.db.Query(c, `SELECT c.image_daily_limit AS "imageDailyLimit",c.id::text,c.bot_id::text AS "botId",c.service_id::text AS "serviceId",c.channel,c.platform_id AS "platformId",c.type,`+conversationIdentity+`,c.enabled,c.trigger_mode AS "triggerMode",c.context_limit AS "contextLimit",c.system_prompt AS "systemPrompt",c.chat_profile_id::text AS "chatProfileId",COALESCE(json_agg(ck.knowledge_base_id::text) FILTER(WHERE ck.knowledge_base_id IS NOT NULL),'[]') AS "knowledgeBaseIds" FROM conversations c LEFT JOIN conversation_knowledge_bases ck ON ck.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id`, c.Param("id"))
+	rows, err := a.db.Query(c, `SELECT c.image_daily_limit AS "imageDailyLimit",c.id::text,c.bot_id::text AS "botId",coalesce(s.name,'') AS "serviceName",c.channel,c.platform_id AS "platformId",c.type,`+conversationIdentity+`,c.enabled,c.trigger_mode AS "triggerMode",c.context_limit AS "contextLimit",c.system_prompt AS "systemPrompt",c.chat_profile_id::text AS "chatProfileId",COALESCE(json_agg(ck.knowledge_base_id::text) FILTER(WHERE ck.knowledge_base_id IS NOT NULL),'[]') AS "knowledgeBaseIds" FROM conversations c LEFT JOIN bot_services s ON s.bot_id=c.bot_id LEFT JOIN conversation_knowledge_bases ck ON ck.conversation_id=c.id WHERE c.id=$1 GROUP BY c.id,s.name`, c.Param("id"))
 	if err != nil {
 		fail(c, 500, "database_error", "读取失败")
 		return
@@ -45,7 +44,6 @@ func (a *App) updateConversation(c *gin.Context) {
 		Enabled          bool            `json:"enabled"`
 		ContextLimit     int             `json:"contextLimit"`
 		KnowledgeBaseIDs []string        `json:"knowledgeBaseIds"`
-		ServiceID        *string         `json:"serviceId"`
 	}
 	if c.ShouldBindJSON(&in) != nil || in.ContextLimit < 1 || in.ContextLimit > 100 {
 		fail(c, 400, "invalid_request", "会话配置无效")
@@ -70,12 +68,7 @@ func (a *App) updateConversation(c *gin.Context) {
 	if in.ChatProfileID != "" {
 		profile = in.ChatProfileID
 	}
-	_, err = tx.Exec(c, "UPDATE conversations SET image_daily_limit=CASE WHEN $9 THEN $10::int ELSE image_daily_limit END,name=$1,enabled=$2,trigger_mode=$3,context_limit=$4,system_prompt=$5,chat_profile_id=$6,service_id=CASE WHEN $8::text IS NULL THEN service_id ELSE NULLIF($8,'')::uuid END,updated_at=now() WHERE id=$7", in.Name, in.Enabled, in.TriggerMode, in.ContextLimit, in.SystemPrompt, profile, c.Param("id"), in.ServiceID, in.ImageDailyLimit != nil, limit)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && (pgErr.ConstraintName == "conversation_bot_service" || pgErr.Code == "22P02") {
-		fail(c, 400, "invalid_reference", "请选择当前机器人的客服")
-		return
-	}
+	_, err = tx.Exec(c, "UPDATE conversations SET image_daily_limit=CASE WHEN $8 THEN $9::int ELSE image_daily_limit END,name=$1,enabled=$2,trigger_mode=$3,context_limit=$4,system_prompt=$5,chat_profile_id=$6,updated_at=now() WHERE id=$7", in.Name, in.Enabled, in.TriggerMode, in.ContextLimit, in.SystemPrompt, profile, c.Param("id"), in.ImageDailyLimit != nil, limit)
 	if err == nil {
 		_, err = tx.Exec(c, "DELETE FROM conversation_knowledge_bases WHERE conversation_id=$1", c.Param("id"))
 	}

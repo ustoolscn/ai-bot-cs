@@ -8,9 +8,9 @@ import (
 )
 
 type scheduleInput struct {
-	Name, SendTime, Instruction, Source, Format, ServiceID string
-	Enabled, AllGroups                                     bool
-	GroupIDs                                               []string
+	Name, SendTime, Instruction, Source, Format string
+	Enabled, AllGroups                          bool
+	GroupIDs                                    []string
 }
 
 func (a *App) scheduledPostRoutes(r *gin.RouterGroup) {
@@ -40,8 +40,7 @@ func validateScheduleID(c *gin.Context) {
 
 func (a *App) listSchedules(c *gin.Context) {
 	queryList(c, a, `SELECT s.id::text AS id,s.name,to_char(s.send_time,'HH24:MI') AS "sendTime",s.instruction,s.format,s.source,s.enabled,s.all_groups AS "allGroups",
- ARRAY(SELECT conversation_id::text FROM schedule_targets WHERE schedule_id=s.id ORDER BY conversation_id) AS "groupIds",
- coalesce((SELECT service_id::text FROM schedule_targets WHERE schedule_id=s.id LIMIT 1),'') AS "serviceId"
+ ARRAY(SELECT conversation_id::text FROM schedule_targets WHERE schedule_id=s.id ORDER BY conversation_id) AS "groupIds"
  FROM scheduled_posts s ORDER BY s.send_time,s.id`)
 }
 
@@ -64,7 +63,6 @@ func (a *App) saveSchedule(c *gin.Context) {
 		fail(c, 400, "invalid_request", "任务格式有误")
 		return
 	}
-	in.ServiceID = ""
 	in.Instruction = strings.TrimSpace(in.Instruction)
 	in.Name = strings.TrimSpace(in.Name)
 	at, err := time.Parse("15:04", in.SendTime)
@@ -105,7 +103,7 @@ func (a *App) saveSchedule(c *gin.Context) {
 		_, err = tx.Exec(c, "DELETE FROM schedule_targets WHERE schedule_id=$1 AND NOT(conversation_id=ANY(coalesce($2::uuid[],'{}')))", id, in.GroupIDs)
 	}
 	if err == nil && len(in.GroupIDs) > 0 {
-		tag, e := tx.Exec(c, `INSERT INTO schedule_targets(schedule_id,conversation_id,service_id) SELECT $1,c.id,NULL FROM conversations c
+		tag, e := tx.Exec(c, `INSERT INTO schedule_targets(schedule_id,conversation_id) SELECT $1,c.id FROM conversations c
  WHERE c.type='group' AND c.id=ANY($2::uuid[])
  ON CONFLICT(schedule_id,conversation_id) DO NOTHING`, id, in.GroupIDs)
 		err = e

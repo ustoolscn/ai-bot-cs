@@ -97,21 +97,15 @@ func TestConversationLifecycle(t *testing.T) {
 		t.Fatal("manual disable lost")
 	}
 	event("GROUP_DEL_ROBOT", 6)
-	// Replay an upgrade with a delayed old message, then run the migrations twice.
-	exec("DROP VIEW schedule_recipients; ALTER TABLE conversations DROP COLUMN bot_removed,DROP COLUMN membership_event_at")
-	exec("UPDATE webhook_events SET created_at=now() WHERE event_type='GROUP_MESSAGE_CREATE'")
-	exec("DELETE FROM schema_migrations WHERE name='032_group_membership.sql'")
-	check(db.Migrate(ctx, pool))
 	listed(false)
 	event("GROUP_ADD_ROBOT", 7)
 	check(db.Migrate(ctx, pool))
 	listed(true)
 
-	svc := value("INSERT INTO bot_services(bot_id,name) VALUES($1,'service') RETURNING id", bot)
-	exec("UPDATE conversations SET service_id=$1 WHERE id=$2", svc, cid)
-	schedule := value("INSERT INTO scheduled_posts(name,service_id,send_time,instruction,source) VALUES('global',$1,'08:00','test','group') RETURNING id", svc)
+	exec("INSERT INTO bot_services(bot_id,name) VALUES($1,'service') ON CONFLICT(bot_id) DO NOTHING", bot)
+	schedule := value("INSERT INTO scheduled_posts(name,send_time,instruction,source) VALUES('global','08:00','test','group') RETURNING id")
 	target := func(id string) {
-		exec("INSERT INTO schedule_targets(schedule_id,conversation_id,service_id) VALUES($1,$2,$3)", schedule, id, svc)
+		exec("INSERT INTO schedule_targets(schedule_id,conversation_id) VALUES($1,$2)", schedule, id)
 	}
 	target(cid)
 	exec("UPDATE conversations SET enabled=true WHERE id=$1", cid)
@@ -142,7 +136,6 @@ func TestConversationLifecycle(t *testing.T) {
 	if cid == newID {
 		t.Fatal("expected a fresh conversation")
 	}
-	exec("UPDATE conversations SET service_id=$1 WHERE id=$2", svc, newID)
 	target(newID)
 	privateID := value("INSERT INTO conversations(channel,bot_id,type,platform_id) VALUES('qq',$1,'private','user') RETURNING id", bot)
 	req("DELETE", "conversations/"+privateID, nil, 200)
@@ -152,7 +145,7 @@ func TestConversationLifecycle(t *testing.T) {
 			t.Fatal(table)
 		}
 	}
-	if value("SELECT (service_id IS NULL)::text FROM scheduled_posts WHERE id=$1", schedule) != "true" {
-		t.Fatal("global schedule still bound")
+	if value("SELECT count(*)::text FROM scheduled_posts WHERE id=$1", schedule) != "1" {
+		t.Fatal("global schedule removed unexpectedly")
 	}
 }

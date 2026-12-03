@@ -90,7 +90,7 @@ export const navGroups: NavGroup[] = [
       {
         path: '/bots',
         label: '机器人与客服',
-        description: 'QQ 机器人接入及旗下 AI 客服的人设、陪伴、网站实时数据与工具',
+        description: 'QQ 机器人接入及其专属 AI 客服的人设、陪伴、网站实时数据与工具',
         icon: icon(Connection),
         keywords: 'AppID 回调 AI 客服 人设 性格 智能体 实时数据 网站 技能 工具 转人工',
       },

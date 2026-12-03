@@ -2,9 +2,9 @@ import type { AlertItem, Bot, ChatItem, ChatPage, Conversation, KnowledgeBase, M
 import type { Memory } from '@/api/agent'
 
 export const mockBots: Bot[] = [
-  { id: 'bot-qq-service', name: '客服小Q', appId: '102*******31', status: 'online', enabled: true, callbackPath: '/callbacks/qq/bot-qq-service', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-qq-service', lastEventAt: '刚刚' },
-  { id: 'bot-knowledge', name: '知识助手', appId: '102*******86', status: 'online', enabled: true, callbackPath: '/callbacks/qq/bot-knowledge', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-knowledge', lastEventAt: '2 分钟前' },
-  { id: 'bot-campaign', name: '活动小助手', appId: '102*******12', status: 'warning', enabled: true, callbackPath: '/callbacks/qq/bot-campaign', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-campaign', lastEventAt: '18 分钟前' },
+  { id: 'bot-qq-service', name: '客服小Q', appId: '102*******31', status: 'online', enabled: true, callbackPath: '/callbacks/qq/bot-qq-service', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-qq-service', lastEventAt: '刚刚', service: { id: 'svc-qq-service', name: '客服小Q', modelName: '通用对话模型', liveDataEnabled: true, liveDataUrl: 'https://example.com' } },
+  { id: 'bot-knowledge', name: '知识助手', appId: '102*******86', status: 'online', enabled: true, callbackPath: '/callbacks/qq/bot-knowledge', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-knowledge', lastEventAt: '2 分钟前', service: { id: 'svc-knowledge', name: '知识助手', modelName: '高质量对话模型', liveDataEnabled: false } },
+  { id: 'bot-campaign', name: '活动小助手', appId: '102*******12', status: 'warning', enabled: true, callbackPath: '/callbacks/qq/bot-campaign', callbackUrl: 'https://bot.example.com/callbacks/qq/bot-campaign', lastEventAt: '18 分钟前', service: { id: 'svc-campaign', name: '活动小助手', modelName: '通用对话模型', liveDataEnabled: false } },
 ]
 
 export const mockModels: ModelProfile[] = [

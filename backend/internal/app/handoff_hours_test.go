@@ -28,8 +28,8 @@ func TestClosedHoursOnlyBlockNewTickets(t *testing.T) {
 		return v
 	}
 	bot := id("INSERT INTO bots(name,app_id,app_secret_enc) VALUES('bot','test','secret') RETURNING id")
-	svc := id("INSERT INTO bot_services(name,bot_id) VALUES('support',$1) RETURNING id", bot)
-	conv := id("INSERT INTO conversations(channel,bot_id,platform_id,type,service_id) VALUES('qq',$1,'group','group',$2) RETURNING id", bot, svc)
+	id("INSERT INTO bot_services(name,bot_id) VALUES('support',$1) RETURNING id", bot)
+	conv := id("INSERT INTO conversations(channel,bot_id,platform_id,type) VALUES('qq',$1,'group','group') RETURNING id", bot)
 	msg := func(user string) string {
 		return id("INSERT INTO messages(bot_id,channel,conversation_id,direction,sender_id) VALUES($1,'qq',$2,'inbound',$3) RETURNING id", bot, conv, user)
 	}
@@ -40,9 +40,9 @@ func TestClosedHoursOnlyBlockNewTickets(t *testing.T) {
 		t.Fatal(ok, e)
 	}
 	r := gin.New()
-	r.PUT("/bots/:id/services/:item/handoff-hours", a.handoffHoursAPI)
+	r.PUT("/bots/:id/service/handoff-hours", a.handoffHoursAPI)
 	future := time.Now().In(chinaLocation).Add(time.Hour)
-	req := httptest.NewRequest("PUT", "/bots/"+bot+"/services/"+svc+"/handoff-hours", strings.NewReader(jsonString(handoffHours{true, future.Format("15:04"), future.Add(time.Minute).Format("15:04")})))
+	req := httptest.NewRequest("PUT", "/bots/"+bot+"/service/handoff-hours", strings.NewReader(jsonString(handoffHours{true, future.Format("15:04"), future.Add(time.Minute).Format("15:04")})))
 	req.Header.Set("Content-Type", "application/json")
 	out := httptest.NewRecorder()
 	r.ServeHTTP(out, req)

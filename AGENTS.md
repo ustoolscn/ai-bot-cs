@@ -12,8 +12,8 @@
 - **历史文档**：[`docs/archive/`](./docs/archive/) 仅作历史溯源参考，**禁止**再把旧文档中的过时设计（如“独立性格预设”“独立旧智能体”“奶油珊瑚/白底蓝风旧 UI”）当作现行需求。
 
 ### 统一领域名词（严禁重新发明或混用）
-- **QQ 机器人（Bot）**：`bots` 表，QQ 开放平台凭证与 Webhook 入口。
-- **AI 客服（Service）**：`bot_services` 表，已吸收原“性格”和“智能体”，承载独立人设、陪伴、模型、知识库、网站实时数据、工具与排班。**禁止**再往废弃的 `personality_presets` / `support_agents` 扩展新功能。
+- **QQ 机器人（Bot）**：`bots` 表，QQ 开放平台凭证与 Webhook 入口，与 AI 客服严格 1:1 绑定。
+- **AI 客服（Service）**：`bot_services` 表（`UNIQUE(bot_id)`），与 QQ 机器人 1:1 对应，已吸收原“性格”和“智能体”，承载独立人设、陪伴、模型、知识库、网站实时数据、工具与排班。**禁止**再往废弃的 `personality_presets` / `support_agents` 扩展新功能，也不允许为同一机器人绑定多个 AI 客服。
 - **会话（Conversation）**：`conversations` 表，单个 QQ 群或私聊窗口。
 - **人物主体（Memory Subject）**：`memory_subjects` 表，跨群跨机器人的统一人物抽象。
 - **知识库（Knowledge Base）**：`knowledge_bases` 表，承载文档、FAQ、待审核候选、知识缺口与反馈。

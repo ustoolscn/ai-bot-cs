@@ -10,7 +10,7 @@ export interface ChatPreview {
 }
 
 export interface Conversation {
-  serviceId?: string
+  serviceName?: string
   id: string
   botId: string
   platformId: string

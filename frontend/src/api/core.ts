@@ -14,6 +14,7 @@ import {
 } from '@/mock/data'
 import type {
   Bot,
+  BotServiceSummary,
   ChatItem,
   ChatPage,
   ChatPreview,
@@ -46,7 +47,7 @@ type BackendBot = {
   lastEventAt?: string
   hasSecret: boolean
   callbackUrl?: string
-  services?: Array<{ id: string; name: string }>
+  service?: BotServiceSummary | null
   operatorCount?: number
 }
 
@@ -78,7 +79,7 @@ type BackendConversation = {
   imageDailyLimit?: number | null
   id: string
   botId: string
-  serviceId?: string
+  serviceName?: string
   channel: string
   platformId: string
   type: 'group' | 'private'
@@ -170,7 +171,7 @@ function mapBot(item: BackendBot): Bot {
     callbackPath: `/callbacks/qq/${item.id}`,
     callbackUrl: item.callbackUrl || `/callbacks/qq/${item.id}`,
     lastEventAt: dateText(item.lastEventAt),
-    services: Array.isArray(item.services) ? item.services : [],
+    service: item.service || null,
     operatorCount: Number(item.operatorCount || 0),
   }
 }
@@ -203,7 +204,7 @@ function mapConversation(item: BackendConversation): Conversation {
   return {
     id: item.id,
     botId: item.botId,
-    serviceId: item.serviceId || '',
+    serviceName: item.serviceName || '',
     platformId: item.platformId,
     botName: item.botName,
     name: item.name || item.platformId,
@@ -440,7 +441,6 @@ export const conversationsApi = {
           enabled: data.triggerMode !== 'disabled',
           triggerMode: data.triggerMode === 'disabled' ? 'mention_only' : data.triggerMode,
           contextLimit: data.contextLimit,
-          serviceId: data.serviceId,
           systemPrompt: data.systemPrompt || '',
           chatProfileId: data.chatProfileId || '',
           knowledgeBaseIds: data.knowledgeBaseIds || [],

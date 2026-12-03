@@ -1,6 +1,6 @@
 # QQ AI 智能客服与社群运营平台 · 完整产品文档
 
-> **文档状态**：当前权威产品基线（Single Source of Truth），基于现有代码库（截至数据库迁移 `053_cleanup_legacy_schema.sql`）全面盘点整理。  
+> **文档状态**：当前权威产品基线（Single Source of Truth），基于现有代码库（截至数据库迁移 `054_single_service_per_bot.sql`）全面盘点整理。  
 > **替代说明**：本文档整合了原 [`archive/PRODUCT_PLAN.md`](./archive/PRODUCT_PLAN.md)（仅覆盖至迁移 `009`）及 `2026-11-23` 以来的所有零散需求变更文档。后续所有新功能规划均应先在本文件明确模块归属与边界，再进入研发。
 
 ---
@@ -33,9 +33,9 @@
 
 | 领域概念 | 对应实体 / 数据表 | 权威定义与边界 |
 |---|---|---|
-| **QQ 机器人（Bot）** | `bots` | 一个真实的 QQ 开放平台机器人凭证（AppID / AppSecret）与公网 Webhook 回调入口（`/callbacks/qq/:botId`）。一个 Bot 下可配置多个 AI 客服。 |
-| **AI 客服（Service）** | `bot_services` | **已吸收原“智能体”和“性格”概念**。代表一个具体的业务客服角色（如“网站 A 客服”、“技术交流群助手”），拥有独立的人设风格、陪伴人格参数、对话/辅助/判断/生图模型、绑定知识库、`new-api` 网站实时数据源、技能与工具开关、学习与转人工工作时段配置。 |
-| **会话（Conversation）** | `conversations` | 某个 Bot 所在的单个 QQ 群（`group`）或私聊窗口（`private`）。每个会话可绑定一个 AI 客服（`service_id`），并可做群级覆写（触发模式、上下文条数、补充提示词、每日生图配额、群管审核策略）。 |
+| **QQ 机器人（Bot）** | `bots` | 一个真实的 QQ 开放平台机器人凭证（AppID / AppSecret）与公网 Webhook 回调入口（`/callbacks/qq/:botId`）。一个 Bot 严格对应唯一一个专属 AI 客服（1:1 绑定，创建机器人时自动生成）。 |
+| **AI 客服（Service）** | `bot_services` | **已吸收原“智能体”和“性格”概念，并与 `bots` 保持 1:1 唯一绑定（`UNIQUE(bot_id)`）**。代表该 QQ 机器人对应的专属客服角色，拥有独立的人设风格、陪伴人格参数、对话/辅助/判断/生图模型、绑定知识库、`new-api` 网站实时数据源、技能与工具开关、学习与转人工工作时段配置；自动对该机器人下的全部群聊与私聊生效。 |
+| **会话（Conversation）** | `conversations` | 某个 Bot 所在的单个 QQ 群（`group`）或私聊窗口（`private`）。自动由所属 Bot 对应的唯一 AI 客服接待，并可做群级覆写（触发模式、上下文条数、补充提示词、每日生图配额、额外绑定知识库、群管审核策略）。 |
 | **人工操作员私聊（Human Operator）** | `conversations.human_operator` | 某 Bot 下被标记为人工操作员的私聊会话，用于在产生转人工工单时联动通知人工客服。 |
 | **知识库（Knowledge Base）** | `knowledge_bases` | 独立的知识容器，绑定一个 Embedding 模型及分块策略，内部承载**上传文档**（`knowledge_documents`）、**结构化 FAQ 问答**（`knowledge_entries`）、**待审核候选**（`knowledge_candidates`）、**知识缺口**（`knowledge_gaps`）与**向量分块**（`knowledge_chunks`）。 |
 | **人物主体（Memory Subject）** | `memory_subjects` + `user_identity_links` | 跨群、跨机器人的统一人物抽象实体（支持基于 QQ UnionID 或人工合并），聚合该人物在不同群/私聊下的身份映射、亲密度关系阶段、长期画像与带时间维度的事件记忆（`user_memories`）。 |
@@ -121,11 +121,11 @@ sequenceDiagram
 
 ### 模块一：机器人接入与 AI 客服配置（Channel & Service）
 - **QQ 机器人管理**（`/bots`）：
-  - 维护 QQ 开放平台 AppID、加密存储的 AppSecret（只写不回显）、启用/停用状态及最近事件时间。
+  - 维护 QQ 开放平台 AppID、加密存储的 AppSecret（只写不回显）、启用/停用状态及最近事件时间；新增机器人时自动创建唯一对应的专属 AI 客服。
   - 结合系统设置的公网基础地址自动生成并支持一键复制回调 URL（`https://<domain>/callbacks/qq/<botId>`）。
-  - 管理机器人下的多个 AI 客服实例、查看并开关该机器人下的人工操作员私聊账号（`human-operators`）。
-  - 支持删除机器人（及清理/解除其会话关联）或单独删除某个 AI 客服（保留历史群会话）。
-- **AI 客服详情配置**（`/bots/:id/services/:serviceId`）：
+  - 直接展示该机器人对应的专属 AI 客服摘要（名称、对话模型、网站实时数据状态），支持点击一键进入客服配置页，以及查看并开关该机器人下的人工操作员私聊账号（`human-operators`）。
+  - 支持删除机器人（级联清理其专属 AI 客服与会话关联）。
+- **AI 客服详情配置**（`/bots/:id/service`）：
   - **身份与模型**：客服名称、业务职责说明；独立绑定主对话模型（Chat）、辅助模型（Simple/Aux）、群判断模型（Decision）、生图模型（Image）。
   - **人设与陪伴人格**：自定义说话风格提示词、最多 20 组官方 Few-Shot 示例对话；开启陪伴模式后可配置角色背景故事（≤1500 字）、性格关键词、常用口癖、幽默度（0–100）、温暖度（0–100）、表情策略（`off`/`minimal`/`natural`/`expressive`）、昼夜节律感知、实时情绪感知、群内主动插话频率与冷却时间、免打扰时段（北京时间 `HH:MM`）、深度反思间隔轮次、主动关怀每日预算、输入状态与动态打字延迟。
   - **回复行为与防抖**：群聊/私聊目标字数、超长拆条开关与最大段数（1–4）、去 Markdown 开关、最大输出 Token、连续消息合并静默等待秒数与最长等待秒数（1–120 秒）。
@@ -244,7 +244,7 @@ sequenceDiagram
 | **社群互动** | 群运营与风控 | `/operations` | `OperationsView.vue` | 定时播报任务、黑名单与自动踢人 |
 | **AI 与认知** | 知识宇宙 | `/knowledge` | `KnowledgeView.vue` | 3D 知识全景、文档/分块、FAQ、待审核、缺口、反馈 |
 | **AI 与认知** | 记忆星图 | `/memories` | `MemoriesView.vue` | 3D 人物星图、人物合并/档案/记忆、群情景记忆、主动关怀 |
-| **AI 与认知** | 机器人与客服 | `/bots` → `/bots/:id/services/:serviceId` | `BotsView.vue` / `BotServicesView.vue` / `ServiceDetailView.vue` | QQ 机器人接入、AI 客服全套配置与网站实时数据 |
+| **AI 与认知** | 机器人与客服 | `/bots` → `/bots/:id/service` | `BotsView.vue` / `ServiceDetailView.vue` | QQ 机器人接入、1:1 专属 AI 客服全套配置与网站实时数据 |
 | **AI 与认知** | 智能体工坊 | `/studio` | `StudioView.vue` | 全局通用规则、技能与自定义工具库、效果评测 |
 | **引擎与运维** | 模型与代理 | `/models` | `ModelsView.vue` | 四类模型配置与测试、网络代理池 |
 | **引擎与运维** | 消息追踪 | `/messages` | `MessagesView.vue` | 全链路日志追踪、上下文审计与人工纠错 |

@@ -197,9 +197,9 @@ func TestImageGenerationConfigurationAndTool(t *testing.T) {
 	if bytes.Contains(raw, []byte("imageGeneration")) {
 		t.Fatal("obsolete settings exposed")
 	}
-	bots := api + "/bots/" + bot + "/services"
-	svc := createdID(t, requestJSON(t, client, "POST", bots, map[string]string{"name": "image-service"}, 200))
-	if err := pool.QueryRow(ctx, "INSERT INTO conversations(channel,bot_id,type,platform_id,service_id) VALUES('qq',$1,'private','user',$2) RETURNING id::text", bot, svc).Scan(&cid); err != nil {
+	serviceURL := api + "/bots/" + bot + "/service"
+	requestJSON(t, client, "PUT", serviceURL, map[string]string{"name": "image-service"}, 200)
+	if err := pool.QueryRow(ctx, "INSERT INTO conversations(channel,bot_id,type,platform_id) VALUES('qq',$1,'private','user') RETURNING id::text", bot).Scan(&cid); err != nil {
 		t.Fatal(err)
 	}
 	settings, _, _, err := a.conversationAgent(ctx, cid, a.agentSettings(ctx))
@@ -211,7 +211,7 @@ func TestImageGenerationConfigurationAndTool(t *testing.T) {
 	viaProxy := createdID(t, requestJSON(t, client, "POST", api+"/model-profiles", profileBody, 200))
 	delete(profileBody, "apiKey")
 	requestJSON(t, client, "PUT", api+"/model-profiles/"+viaProxy, profileBody, 200)
-	requestJSON(t, client, "PUT", bots+"/"+svc, map[string]string{"name": "image-service", "imageProfileId": profile}, 200)
+	requestJSON(t, client, "PUT", serviceURL, map[string]string{"name": "image-service", "imageProfileId": profile}, 200)
 	settings, _, _, err = a.conversationAgent(ctx, cid, a.agentSettings(ctx))
 	if err != nil || settings.ImageProfileID != profile {
 		t.Fatal("selected profile missing", err)
@@ -252,7 +252,7 @@ func TestImageGenerationConfigurationAndTool(t *testing.T) {
 		t.Fatalf("repriced image usage %v", costs)
 	}
 	requestJSON(t, client, "DELETE", api+"/model-profiles/"+viaProxy, nil, 200)
-	requestJSON(t, client, "PUT", bots+"/"+svc, map[string]string{"name": "image-service", "imageProfileId": ""}, 200)
+	requestJSON(t, client, "PUT", serviceURL, map[string]string{"name": "image-service", "imageProfileId": ""}, 200)
 	settings, _, _, err = a.conversationAgent(ctx, cid, a.agentSettings(ctx))
 	if err != nil || toolSelected(&turnRuntime{settings: settings}, "generate_image") {
 		t.Fatal("cleared profile still available", err)

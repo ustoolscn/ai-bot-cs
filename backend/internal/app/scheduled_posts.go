@@ -83,11 +83,11 @@ func (a *App) generateScheduledPost(ctx context.Context, jobID string) error {
 	var name string
 	var day, deadline time.Time
 	err := a.db.QueryRow(ctx, `SELECT c.id::text,COALESCE(svc.chat_profile_id::text,
-        CASE WHEN dest.service_id IS NULL AND svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id)::text END,''),COALESCE(svc.name,''),COALESCE(svc.settings->>'stylePrompt',''),COALESCE(svc.instructions,''),
+        CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id)::text END,''),COALESCE(svc.name,''),COALESCE(svc.settings->>'stylePrompt',''),COALESCE(svc.instructions,''),
         s.name,s.source,s.format,s.instruction,r.run_date,r.deadline
  FROM schedule_deliveries d JOIN schedule_runs r ON r.id=d.run_id JOIN scheduled_posts s ON s.id=r.schedule_id AND s.revision=r.revision
  JOIN schedule_recipients dest ON dest.schedule_id=s.id AND dest.conversation_id=d.conversation_id JOIN conversations c ON c.id=d.conversation_id JOIN bots b ON b.id=c.bot_id
-      LEFT JOIN bot_services svc ON svc.id=COALESCE(dest.service_id,c.service_id) AND svc.bot_id=c.bot_id
+      LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id
       LEFT JOIN model_profiles mp ON mp.id=COALESCE(svc.chat_profile_id,CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) END)
  WHERE d.job_id=$1 AND d.message_id IS NULL AND (s.enabled OR r.is_test) ORDER BY (s.source='web' AND mp.web_search_mode<>'disabled') DESC NULLS LAST,c.id LIMIT 1`, jobID).
 		Scan(&cid, &profile, &persona, &style, &role, &name, &source, &format, &instruction, &day, &deadline)

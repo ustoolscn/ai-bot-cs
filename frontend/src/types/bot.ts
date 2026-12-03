@@ -1,5 +1,15 @@
 import type { Status } from './common'
 
+export interface BotServiceSummary {
+  id: string
+  name: string
+  instructions?: string
+  chatProfileId?: string
+  modelName?: string
+  liveDataEnabled?: boolean
+  liveDataUrl?: string
+}
+
 export interface Bot {
   id: string
   name: string
@@ -9,7 +19,7 @@ export interface Bot {
   callbackPath: string
   callbackUrl: string
   lastEventAt: string
-  services?: Array<{ id: string; name: string }>
+  service?: BotServiceSummary | null
   operatorCount?: number
 }
 

@@ -53,7 +53,7 @@ func (a *App) getKB(c *gin.Context) {
         WHERE COALESCE(s.settings->'knowledgeBaseIds',g.value->'knowledgeBaseIds') ? k.id::text
            OR COALESCE(s.settings->>'learningKnowledgeBaseId',g.value->>'learningKnowledgeBaseId')=k.id::text),'[]') AS "boundAgents",
         COALESCE((SELECT json_agg(json_build_object('id',c.id,'name',COALESCE(NULLIF(c.name,''),c.platform_id)) ORDER BY c.name,c.id)
-        FROM conversations c LEFT JOIN bot_services s ON s.id=c.service_id LEFT JOIN system_settings g ON g.key='agent_settings'
+        FROM conversations c LEFT JOIN bot_services s ON s.bot_id=c.bot_id LEFT JOIN system_settings g ON g.key='agent_settings'
         WHERE COALESCE(s.settings->'knowledgeBaseIds',g.value->'knowledgeBaseIds') ? k.id::text
            OR COALESCE(s.settings->>'learningKnowledgeBaseId',g.value->>'learningKnowledgeBaseId')=k.id::text
            OR EXISTS (SELECT FROM conversation_knowledge_bases b WHERE b.conversation_id=c.id AND b.knowledge_base_id=k.id)),'[]') AS "boundConversations",

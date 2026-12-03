@@ -88,12 +88,18 @@ func (a *App) getStaffLearning(c *gin.Context) {
 		}
 	}
 	var botID, serviceID, serviceName string
-	_ = a.db.QueryRow(c, `SELECT COALESCE(c.bot_id::text,''),COALESCE(c.service_id::text,''),COALESCE(svc.name,'') FROM conversations c LEFT JOIN bot_services svc ON svc.id=c.service_id WHERE c.id=$1`, id).Scan(&botID, &serviceID, &serviceName)
+	_ = a.db.QueryRow(c, `SELECT COALESCE(c.bot_id::text,''),COALESCE(svc.id::text,''),COALESCE(svc.name,'') FROM conversations c LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id WHERE c.id=$1`, id).Scan(&botID, &serviceID, &serviceName)
+	if botID != "" && serviceID == "" {
+		if ensured, err := a.ensureBotService(c, botID); err == nil {
+			serviceID = ensured
+			_ = a.db.QueryRow(c, `SELECT COALESCE(name,'') FROM bot_services WHERE id=$1`, serviceID).Scan(&serviceName)
+		}
+	}
 	targetKind := "global"
 	targetName := "全局默认客服人格"
 	if serviceID != "" {
 		targetKind = "service"
-		targetName = firstNonEmpty(serviceName, "当前绑定客服")
+		targetName = firstNonEmpty(serviceName, "专属 AI 客服")
 	}
 	effSettings, _, _, _ := a.conversationAgent(c, id, a.agentSettings(c))
 	ok(c, gin.H{
@@ -134,8 +140,14 @@ func (a *App) absorbStaffStyleIntoPersona(ctx context.Context, conversationID, l
 	if profile == "" {
 		profile = fallbackProfile
 	}
-	var serviceID, serviceName string
-	_ = a.db.QueryRow(ctx, `SELECT COALESCE(c.service_id::text,''),COALESCE(svc.name,'') FROM conversations c LEFT JOIN bot_services svc ON svc.id=c.service_id WHERE c.id=$1`, conversationID).Scan(&serviceID, &serviceName)
+	var botID, serviceID, serviceName string
+	_ = a.db.QueryRow(ctx, `SELECT COALESCE(c.bot_id::text,''),COALESCE(svc.id::text,''),COALESCE(svc.name,'') FROM conversations c LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id WHERE c.id=$1`, conversationID).Scan(&botID, &serviceID, &serviceName)
+	if botID != "" && serviceID == "" {
+		if ensured, e := a.ensureBotService(ctx, botID); e == nil {
+			serviceID = ensured
+			_ = a.db.QueryRow(ctx, `SELECT COALESCE(name,'') FROM bot_services WHERE id=$1`, serviceID).Scan(&serviceName)
+		}
+	}
 
 	mergeInput := fmt.Sprintf("【当前核心说话风格】\n%s\n\n【从真人官方客服历史发言提炼的表达习惯】\n%s", strings.TrimSpace(settings.StylePrompt), learnedStyle)
 	merged, err := a.auxText(context.WithValue(ctx, usageScopeKey{}, usageScope{conversation: conversationID}), settings, profile, "staff_style_merge", agent.StaffStyleMergePrompt, mergeInput)
@@ -151,7 +163,7 @@ func (a *App) absorbStaffStyleIntoPersona(ctx context.Context, conversationID, l
 		if _, err = a.db.Exec(ctx, `UPDATE bot_services SET settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object('stylePrompt', $2::text) WHERE id=$1`, serviceID, merged); err != nil {
 			return "", "", "", "", err
 		}
-		return "service", serviceID, firstNonEmpty(serviceName, "当前绑定客服"), merged, nil
+		return "service", serviceID, firstNonEmpty(serviceName, "专属 AI 客服"), merged, nil
 	}
 
 	global := a.agentSettings(ctx)

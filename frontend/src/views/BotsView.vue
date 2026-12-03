@@ -6,7 +6,7 @@
           <span class="holo-badge"><i /><span>BOT MATRIX & PERSONA</span></span>
           <h1>机器人与客服</h1>
         </div>
-        <p class="holo-hero-desc">每个 QQ 机器人接入一次，可挂载多个专属 AI 客服（独立人设、知识库、陪伴性格与网站实时数据）。点击任意机器人进入管理。</p>
+        <p class="holo-hero-desc">每个 QQ 机器人接入一次，对应唯一一位专属 AI 客服（独立人设、知识库、陪伴性格与网站实时数据）。点击任意机器人即可配置其 AI 客服。</p>
         <div class="holo-kpi-row">
           <span class="holo-kpi is-cyan">已接入 <strong>{{ bots.length }}</strong></span>
           <span class="holo-kpi is-green">在线 <strong>{{ bots.filter(b => b.status === 'online').length }}</strong></span>
@@ -22,7 +22,7 @@
 
     <div v-if="!loaded" v-loading="true" class="entity-list cyber-panel bots-loading" />
     <div v-else-if="bots.length" class="entity-list cyber-panel">
-      <div v-for="bot in bots" :key="bot.id" class="bot-item clickable" @click="$router.push({ name: 'bot-services', params: { id: bot.id } })">
+      <div v-for="bot in bots" :key="bot.id" class="bot-item clickable" @click="$router.push({ name: 'bot-service', params: { id: bot.id } })">
         <div class="entity-row">
           <div class="entity-name"><span class="entity-icon"><el-icon><Connection /></el-icon></span><div><strong><span>{{ bot.name }}</span><StatusBadge :status="bot.enabled ? bot.status : 'offline'" :text="bot.enabled ? undefined : '已停用'" /></strong><small>AppID {{ bot.appId }}</small></div></div>
           <div class="entity-facts">
@@ -40,23 +40,21 @@
           </div>
         </div>
         <div class="bot-services-bar" @click.stop>
-          <span class="bsb-label">绑定客服 ({{ bot.services?.length || 0 }})</span>
+          <span class="bsb-label">专属 AI 客服</span>
           <div class="bsb-chips">
             <button
-              v-for="svc in (bot.services || [])"
-              :key="svc.id"
               type="button"
               class="svc-chip"
-              @click="$router.push({ name: 'bot-service', params: { id: bot.id, serviceId: svc.id } })"
+              @click="$router.push({ name: 'bot-service', params: { id: bot.id } })"
             >
               <i class="svc-dot" />
-              <span>{{ svc.name }}</span>
+              <span>{{ bot.service?.name || bot.name }}</span>
             </button>
-            <span v-if="!bot.services?.length" class="bsb-empty">暂未绑定 AI 客服</span>
+            <span class="bsb-meta">对话模型：{{ bot.service?.modelName || '系统默认' }}</span>
+            <span v-if="bot.service?.liveDataEnabled && bot.service?.liveDataUrl" class="bsb-meta mono truncate" :title="bot.service.liveDataUrl">网站：{{ bot.service.liveDataUrl }}</span>
           </div>
           <div class="bsb-ops">
-            <el-button size="small" link type="primary" :icon="Plus" @click="$router.push({ name: 'bot-service', params: { id: bot.id, serviceId: 'new' } })">添加客服</el-button>
-            <el-button size="small" link @click="$router.push({ name: 'bot-services', params: { id: bot.id } })">全部客服</el-button>
+            <el-button size="small" link type="primary" @click="$router.push({ name: 'bot-service', params: { id: bot.id } })">配置 AI 客服</el-button>
           </div>
         </div>
       </div>
@@ -205,7 +203,7 @@ useAdminEvents(['bots','bot_services','conversations','messages','system_alerts'
 }
 .svc-chip:hover { border-color: rgba(56, 189, 248, 0.65); background: rgba(56, 189, 248, 0.2); }
 .svc-dot { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
-.bsb-empty { font-size: 12px; color: var(--faint); }
+.bsb-meta { font-size: 12px; color: var(--muted); max-width: 280px; }
 .bsb-ops { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .dialog-foot { display: flex; align-items: center; gap: 8px; width: 100%; }
 .dialog-foot .el-button + .el-button { margin-left: 0; }

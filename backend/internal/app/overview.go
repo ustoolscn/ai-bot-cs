@@ -165,7 +165,7 @@ func (a *App) overview(c *gin.Context) {
  message_timeline(m) AS timeline,
  ` + conversationKBArraySQL + ` AS "knowledgeBaseIds",
  ` + hitKnowledgeBasesSQL + ` AS "hitKnowledgeBases",
- coalesce(c.service_id::text, '') AS "serviceId",
+ coalesce(svc.id::text, '') AS "serviceId",
  coalesce(svc.name, '') AS "serviceName",
  coalesce(mp.id::text, (CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, $1) AS "modelProfileId",
  coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(cmp.name,''), nullif(cmp.model,''), $2) AS "modelName"
@@ -173,7 +173,7 @@ func (a *App) overview(c *gin.Context) {
  LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
  LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id AND kind='chat' ORDER BY created_at DESC LIMIT 1) mc ON true
  LEFT JOIN model_profiles mp ON mp.id=mc.profile_id
- LEFT JOIN bot_services svc ON svc.id=c.service_id
+ LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id
  LEFT JOIN model_profiles cmp ON cmp.id=(CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)
  LEFT JOIN system_settings gs ON gs.key='agent_settings'
  WHERE t.status='processing'
@@ -249,7 +249,7 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
 		       COALESCE(t.status,'skipped'),COALESCE(ar.status,'pending'),
 		       COALESCE(mc.latency_ms,0),COALESCE(mp.name,mp.model,''),COALESCE(mc.error,''),
 		       COALESCE(mp.id::text, (CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, $1),
-		       COALESCE(c.service_id::text, ''),
+		       COALESCE(svc.id::text, ''),
 		       COALESCE(svc.name, ''),
 		       `+conversationKBArraySQL+`,
 		       `+hitKnowledgeBasesSQL+`,
@@ -261,7 +261,7 @@ func (a *App) overviewPipelines(c *gin.Context, defaultChatID string) []overview
  LEFT JOIN inbox_tasks t ON t.message_id=m.id
 		JOIN conversations c ON c.id=m.conversation_id
 		JOIN bots b ON b.id=m.bot_id
-		LEFT JOIN bot_services svc ON svc.id=c.service_id
+		LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id
 		LEFT JOIN system_settings gs ON gs.key='agent_settings'
 		LEFT JOIN LATERAL (SELECT * FROM agent_runs WHERE message_id=m.id ORDER BY started_at DESC LIMIT 1) ar ON true
 		LEFT JOIN LATERAL (SELECT * FROM model_calls WHERE agent_run_id=ar.id ORDER BY CASE WHEN kind='chat' THEN 0 ELSE 1 END, created_at DESC LIMIT 1) mc ON true
@@ -352,7 +352,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatNa
 		coalesce(s.chat_profile_id::text, b.default_chat_profile_id::text, $1) AS "chatProfileId",
 		coalesce(nullif(mp.name,''), nullif(mp.model,''), nullif(dmp.name,''), nullif(dmp.model,''), $2) AS "modelName",
 		coalesce(NULLIF(s.settings->'knowledgeBaseIds', 'null'::jsonb), '[]'::jsonb) AS "knowledgeBaseIds",
-		(SELECT count(*) FROM conversations c WHERE c.service_id = s.id AND NOT c.bot_removed) AS "conversationCount"
+		(SELECT count(*) FROM conversations c WHERE c.bot_id = s.bot_id AND NOT c.bot_removed) AS "conversationCount"
 		FROM bot_services s
 		JOIN bots b ON b.id = s.bot_id
 		LEFT JOIN model_profiles mp ON mp.id = s.chat_profile_id
@@ -365,7 +365,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatNa
 
 	conversations := []map[string]any{}
 	if rs, err := a.db.Query(ctx, `WITH ranked AS (
-		SELECT c.id, c.bot_id, c.service_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
+		SELECT c.id, c.bot_id, svc.id AS service_id, coalesce(nullif(c.name,''), c.platform_id) AS name, c.type, c.enabled, c.trigger_mode,
 			`+conversationKBArraySQL+` AS kb_ids,
 			coalesce(nullif((CASE WHEN svc.id IS NULL THEN COALESCE(c.chat_profile_id,b.default_chat_profile_id) ELSE svc.chat_profile_id END)::text, ''), $1) AS chat_profile_id,
 			coalesce(ms.cnt, 0) AS messages24h,
@@ -374,7 +374,7 @@ func (a *App) overviewTopology(ctx context.Context, defaultChatID, defaultChatNa
 			EXISTS(SELECT 1 FROM inbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=c.id AND t.status='processing') AS is_active
 		FROM conversations c
 		JOIN bots b ON b.id = c.bot_id
-		LEFT JOIN bot_services svc ON svc.id = c.service_id
+		LEFT JOIN bot_services svc ON svc.bot_id = c.bot_id
 		LEFT JOIN system_settings gs ON gs.key = 'agent_settings'
 		LEFT JOIN LATERAL (
 			SELECT count(*) AS cnt, max(event_at) AS last_at

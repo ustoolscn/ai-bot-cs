@@ -15,55 +15,88 @@ import (
 )
 
 func (a *App) supportRoutes(r *gin.RouterGroup) {
-	r.GET("/bots/:id/services/:item/handoff-hours", a.handoffHoursAPI)
-	r.PUT("/bots/:id/services/:item/handoff-hours", a.handoffHoursAPI)
-	r.GET("/bots/:id/services", a.listServices)
-	r.POST("/bots/:id/services", a.saveBotService)
-	r.PUT("/bots/:id/services/:item", a.saveBotService)
-	r.DELETE("/bots/:id/services/:item", a.deleteBotService)
-	r.GET("/bots/:id/services/:item/live-data", a.getLiveData)
-	r.POST("/bots/:id/services/:item/live-data/refresh", a.refreshLiveDataNow)
+	r.GET("/bots/:id/service", a.getBotService)
+	r.PUT("/bots/:id/service", a.saveBotService)
+	r.GET("/bots/:id/service/handoff-hours", a.handoffHoursAPI)
+	r.PUT("/bots/:id/service/handoff-hours", a.handoffHoursAPI)
+	r.GET("/bots/:id/service/live-data", a.getLiveData)
+	r.POST("/bots/:id/service/live-data/refresh", a.refreshLiveDataNow)
 }
 
-func saveSupportRecord(c *gin.Context, a *App, insert, update string, args ...any) {
-	query := insert
-	if c.Request.Method == "PUT" {
-		query = update
-		args = append(args, c.Param("item"))
+// ensureBotService 保证指定机器人存在唯一的 AI 客服记录；若机器人不存在则返回 pgx.ErrNoRows。
+func (a *App) ensureBotService(ctx context.Context, botID string) (string, error) {
+	if uuid.Validate(botID) != nil {
+		return "", pgx.ErrNoRows
 	}
-	var id string
-	err := a.db.QueryRow(c, query, args...).Scan(&id)
-	var pg *pgconn.PgError
-	switch {
-	case err == nil:
-		ok(c, gin.H{"id": id})
-	case errors.Is(err, pgx.ErrNoRows):
-		fail(c, 404, "not_found", "配置不存在")
-	case errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "22P02"):
-		fail(c, 400, "invalid_reference", "所选配置不存在，请刷新后重试")
-	default:
-		fail(c, 500, "database_error", "保存配置失败")
+	var serviceID string
+	err := a.db.QueryRow(ctx, `SELECT id::text FROM bot_services WHERE bot_id=$1`, botID).Scan(&serviceID)
+	if err == nil {
+		return serviceID, nil
 	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	err = a.db.QueryRow(ctx, `INSERT INTO bot_services(bot_id,name)
+		SELECT id,name FROM bots WHERE id=$1
+		ON CONFLICT(bot_id) DO UPDATE SET bot_id=EXCLUDED.bot_id
+		RETURNING id::text`, botID).Scan(&serviceID)
+	return serviceID, err
 }
 
-func (a *App) deleteBotService(c *gin.Context) {
-	botID, serviceID := c.Param("id"), c.Param("item")
-	if uuid.Validate(botID) != nil || uuid.Validate(serviceID) != nil {
-		fail(c, 404, "not_found", "AI 客服不存在")
+func (a *App) getBotService(c *gin.Context) {
+	botID := c.Param("id")
+	if _, err := a.ensureBotService(c, botID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail(c, 404, "not_found", "机器人不存在")
+			return
+		}
+		fail(c, 500, "database_error", "读取客服失败")
 		return
 	}
-	result, err := a.db.Exec(c, "DELETE FROM bot_services WHERE bot_id=$1 AND id=$2", botID, serviceID)
-	switch {
-	case err != nil:
-		fail(c, 500, "database_error", "删除 AI 客服失败")
-	case result.RowsAffected() == 0:
-		fail(c, 404, "not_found", "AI 客服不存在")
-	default:
-		ok(c, gin.H{"deleted": true})
+	defaults := a.agentSettings(c)
+	var id, name, chat, simple, decision, role, imageID string
+	var raw []byte
+	err := a.db.QueryRow(c, `SELECT s.id::text,s.name,coalesce(s.chat_profile_id::text,''),coalesce(s.simple_profile_id::text,''),coalesce(s.decision_profile_id::text,''),coalesce(s.instructions,''),coalesce(s.image_profile_id::text,''),s.settings FROM bot_services s WHERE s.bot_id=$1`, botID).
+		Scan(&id, &name, &chat, &simple, &decision, &role, &imageID, &raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(c, 404, "not_found", "机器人不存在")
+		return
 	}
+	if err != nil {
+		fail(c, 500, "database_error", "读取客服失败")
+		return
+	}
+	s := defaults
+	s.Examples = slices.Clone(defaults.Examples)
+	s.SkillIDs = slices.Clone(s.SkillIDs)
+	s.ToolNames = slices.Clone(s.ToolNames)
+	s.KnowledgeBaseIDs = slices.Clone(s.KnowledgeBaseIDs)
+	s.Companion.PersonalityTraits = slices.Clone(defaults.Companion.PersonalityTraits)
+	s.Companion.Catchphrases = slices.Clone(defaults.Companion.Catchphrases)
+	if err = json.Unmarshal(raw, &s); err != nil {
+		fail(c, 500, "database_error", "读取客服失败")
+		return
+	}
+	s.Normalize()
+	s.LiveData.HasAccessToken = s.LiveData.AccessTokenEnc != ""
+	ok(c, gin.H{
+		"id":                id,
+		"name":              name,
+		"instructions":      role,
+		"chatProfileId":     chat,
+		"imageProfileId":    imageID,
+		"simpleProfileId":   simple,
+		"decisionProfileId": decision,
+		"settings":          serviceFields(s),
+	})
 }
 
 func (a *App) saveBotService(c *gin.Context) {
+	botID := c.Param("id")
+	if uuid.Validate(botID) != nil {
+		fail(c, 404, "not_found", "机器人不存在")
+		return
+	}
 	var in struct {
 		Name                                                              string
 		Instructions                                                      *string
@@ -97,15 +130,41 @@ func (a *App) saveBotService(c *gin.Context) {
 			return
 		}
 	}
-	patch, err := a.servicePatch(c, in.Settings, in.LiveDataAccessToken)
+	if _, err := a.ensureBotService(c, botID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail(c, 404, "not_found", "机器人不存在")
+			return
+		}
+		fail(c, 500, "database_error", "保存配置失败")
+		return
+	}
+	patch, err := a.servicePatch(c, botID, in.Settings, in.LiveDataAccessToken)
 	if err != nil {
 		fail(c, 400, "invalid_settings", err.Error())
 		return
 	}
-	saveSupportRecord(c, a,
-		"INSERT INTO bot_services(bot_id,name,chat_profile_id,simple_profile_id,decision_profile_id,instructions,settings,image_profile_id) VALUES($1,$2,NULLIF($3::text,'')::uuid,NULLIF($4::text,'')::uuid,NULLIF($5::text,'')::uuid,$6,$7::jsonb,NULLIF($8::text,'')::uuid) RETURNING id::text",
-		`UPDATE bot_services SET name=$2,chat_profile_id=CASE WHEN $3::text IS NULL THEN chat_profile_id ELSE NULLIF($3,'')::uuid END,simple_profile_id=CASE WHEN $4::text IS NULL THEN simple_profile_id ELSE NULLIF($4,'')::uuid END,decision_profile_id=CASE WHEN $5::text IS NULL THEN decision_profile_id ELSE NULLIF($5,'')::uuid END,image_profile_id=CASE WHEN $8::text IS NULL THEN image_profile_id ELSE NULLIF($8,'')::uuid END,instructions=COALESCE($6,instructions),settings=settings || $7::jsonb || CASE WHEN $7::jsonb ? 'liveData' THEN jsonb_build_object('liveData',COALESCE(settings->'liveData','{}') || ($7::jsonb->'liveData')) ELSE '{}'::jsonb END WHERE bot_id=$1 AND id=$9 RETURNING id::text`,
-		c.Param("id"), strings.TrimSpace(in.Name), in.ChatProfileID, in.SimpleProfileID, in.DecisionProfileID, in.Instructions, string(patch), in.ImageProfileID)
+	var id string
+	err = a.db.QueryRow(c, `UPDATE bot_services SET
+		name=$2,
+		chat_profile_id=CASE WHEN $3::text IS NULL THEN chat_profile_id ELSE NULLIF($3,'')::uuid END,
+		simple_profile_id=CASE WHEN $4::text IS NULL THEN simple_profile_id ELSE NULLIF($4,'')::uuid END,
+		decision_profile_id=CASE WHEN $5::text IS NULL THEN decision_profile_id ELSE NULLIF($5,'')::uuid END,
+		image_profile_id=CASE WHEN $8::text IS NULL THEN image_profile_id ELSE NULLIF($8,'')::uuid END,
+		instructions=COALESCE($6,instructions),
+		settings=settings || $7::jsonb || CASE WHEN $7::jsonb ? 'liveData' THEN jsonb_build_object('liveData',COALESCE(settings->'liveData','{}') || ($7::jsonb->'liveData')) ELSE '{}'::jsonb END
+		WHERE bot_id=$1 RETURNING id::text`,
+		botID, strings.TrimSpace(in.Name), in.ChatProfileID, in.SimpleProfileID, in.DecisionProfileID, in.Instructions, string(patch), in.ImageProfileID).Scan(&id)
+	var pg *pgconn.PgError
+	switch {
+	case err == nil:
+		ok(c, gin.H{"id": id})
+	case errors.Is(err, pgx.ErrNoRows):
+		fail(c, 404, "not_found", "机器人不存在")
+	case errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "22P02"):
+		fail(c, 400, "invalid_reference", "所选配置不存在，请刷新后重试")
+	default:
+		fail(c, 500, "database_error", "保存配置失败")
+	}
 }
 
 func (a *App) conversationAgent(ctx context.Context, id string, s agent.Settings) (agent.Settings, string, string, error) {
@@ -116,7 +175,7 @@ func (a *App) conversationAgent(ctx context.Context, id string, s agent.Settings
 		COALESCE(svc.simple_profile_id::text,''),COALESCE(svc.decision_profile_id::text,''),
 		coalesce((SELECT id::text FROM model_profiles WHERE id=svc.image_profile_id AND enabled AND kind='image'),''),
 		coalesce(svc.settings,'{}')
-		FROM conversations c JOIN bots b ON b.id=c.bot_id LEFT JOIN bot_services svc ON svc.id=c.service_id WHERE c.id=$1`, id).
+		FROM conversations c JOIN bots b ON b.id=c.bot_id LEFT JOIN bot_services svc ON svc.bot_id=c.bot_id WHERE c.id=$1`, id).
 		Scan(&name, &instructions, &profile, &simple, &decision, &s.ImageProfileID, &raw)
 	if err != nil {
 		return s, "", "", err
@@ -140,7 +199,7 @@ func (a *App) conversationAgent(ctx context.Context, id string, s agent.Settings
 	return s, instructions, profile, nil
 }
 
-func (a *App) servicePatch(c *gin.Context, patch map[string]json.RawMessage, token *string) ([]byte, error) {
+func (a *App) servicePatch(c *gin.Context, botID string, patch map[string]json.RawMessage, token *string) ([]byte, error) {
 	if patch == nil {
 		patch = map[string]json.RawMessage{}
 	}
@@ -149,14 +208,13 @@ func (a *App) servicePatch(c *gin.Context, patch map[string]json.RawMessage, tok
 			return nil, errors.New("未知客服设置：" + k)
 		}
 	}
-	var err error
 	s := a.agentSettings(c)
-	if c.Request.Method == "PUT" {
-		var stored []byte
-		if err = a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1 AND id=$2", c.Param("id"), c.Param("item")).Scan(&stored); err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(stored, &s); err != nil {
+	var stored []byte
+	if err := a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1", botID).Scan(&stored); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if len(stored) > 0 {
+		if err := json.Unmarshal(stored, &s); err != nil {
 			return nil, err
 		}
 	}
@@ -170,7 +228,7 @@ func (a *App) servicePatch(c *gin.Context, patch map[string]json.RawMessage, tok
 		// A credential belongs to the configured origin. Preserve it only for that site.
 		if raw, ok := live["baseUrl"]; ok && token == nil {
 			var base string
-			if err = json.Unmarshal(raw, &base); err != nil {
+			if err := json.Unmarshal(raw, &base); err != nil {
 				return nil, err
 			}
 			if strings.TrimRight(strings.TrimSpace(base), "/") != s.LiveData.BaseURL {
@@ -223,42 +281,6 @@ func (a *App) servicePatch(c *gin.Context, patch map[string]json.RawMessage, tok
 		}
 	}
 	return raw, s.Validate()
-}
-
-func (a *App) listServices(c *gin.Context) {
-	defaults := a.agentSettings(c)
-	rows, err := a.db.Query(c, `SELECT s.id::text,s.name,coalesce(s.chat_profile_id::text,''),coalesce(s.simple_profile_id::text,''),coalesce(s.decision_profile_id::text,''),coalesce(s.instructions,''),coalesce(s.image_profile_id::text,''),s.settings FROM bot_services s WHERE s.bot_id=$1 ORDER BY s.name,s.id`, c.Param("id"))
-	if err != nil {
-		fail(c, 500, "database_error", "读取客服失败")
-		return
-	}
-	defer rows.Close()
-	out := []gin.H{}
-	for rows.Next() {
-		var id, name, chat, simple, decision, role, imageID string
-		var raw []byte
-		if err = rows.Scan(&id, &name, &chat, &simple, &decision, &role, &imageID, &raw); err != nil {
-			break
-		}
-		s := defaults
-		s.Examples = slices.Clone(defaults.Examples)
-		s.SkillIDs = slices.Clone(s.SkillIDs)
-		s.ToolNames = slices.Clone(s.ToolNames)
-		s.KnowledgeBaseIDs = slices.Clone(s.KnowledgeBaseIDs)
-		s.Companion.PersonalityTraits = slices.Clone(defaults.Companion.PersonalityTraits)
-		s.Companion.Catchphrases = slices.Clone(defaults.Companion.Catchphrases)
-		if err = json.Unmarshal(raw, &s); err != nil {
-			break
-		}
-		s.Normalize()
-		s.LiveData.HasAccessToken = s.LiveData.AccessTokenEnc != ""
-		out = append(out, gin.H{"id": id, "name": name, "instructions": role, "chatProfileId": chat, "imageProfileId": imageID, "simpleProfileId": simple, "decisionProfileId": decision, "settings": serviceFields(s)})
-	}
-	if err != nil || rows.Err() != nil {
-		fail(c, 500, "database_error", "读取客服失败")
-		return
-	}
-	ok(c, out)
 }
 
 func serviceField(key string) bool {

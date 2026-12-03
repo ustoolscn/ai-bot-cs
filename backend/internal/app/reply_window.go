@@ -43,7 +43,7 @@ func joinReplyWindow(ctx context.Context, tx pgx.Tx, cid, sender, mid string, tr
 	err = tx.QueryRow(ctx, `WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS at),
     config AS (SELECT coalesce((s.settings->>'replyQuietSeconds')::int,(g.value->>'replyQuietSeconds')::int,$5::int) AS quiet,
        coalesce((s.settings->>'replyMaxWaitSeconds')::int,(g.value->>'replyMaxWaitSeconds')::int,$6::int) AS maximum
-       FROM conversations c LEFT JOIN bot_services s ON s.id=c.service_id
+       FROM conversations c LEFT JOIN bot_services s ON s.bot_id=c.bot_id
        LEFT JOIN system_settings g ON g.key='agent_settings' WHERE c.id=$1),
     previous AS (SELECT reply_batch,reply_max_at FROM messages,tick WHERE conversation_id=$1 AND sender_id=$2 AND $2<>'' AND reply_batch IS NOT NULL AND reply_due_at>tick.at ORDER BY reply_due_at DESC LIMIT 1)
     UPDATE messages m SET reply_batch=coalesce(p.reply_batch,m.id),

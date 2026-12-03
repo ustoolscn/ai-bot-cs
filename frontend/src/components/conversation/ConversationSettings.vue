@@ -6,12 +6,18 @@
     </div>
 
     <div class="subsection">
-      <div class="subsection-head"><div><h3>接待客服</h3></div>
-        <el-button link type="primary" @click="$router.push({ name: 'bot-services', params: { id: conversation.botId } })">管理 AI 客服</el-button>
+      <div class="subsection-head">
+        <div>
+          <h3>所属机器人与专属客服</h3>
+          <p>一个 QQ 机器人对应唯一一位专属 AI 客服，当前会话自动由该机器人的客服接待。</p>
+        </div>
+        <el-button link type="primary" @click="$router.push({ name: 'bot-service', params: { id: conversation.botId } })">配置 AI 客服</el-button>
       </div>
-      <el-select v-model="form.serviceId" :value-on-clear="''" clearable placeholder="系统默认" :loading="loadingServices" style="width: 360px">
-        <el-option v-for="s in services" :key="s.id" :label="s.name" :value="s.id" />
-      </el-select>
+      <div class="service-summary">
+        <span>机器人：<strong>{{ conversation.botName }}</strong></span>
+        <span class="service-sep">·</span>
+        <span>AI 客服：<strong>{{ conversation.serviceName || conversation.botName }}</strong></span>
+      </div>
     </div>
 
     <div class="subsection">
@@ -68,23 +74,20 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
-import { botServices, type BotService } from '@/api/services'
 import type { Conversation, KnowledgeBase } from '@/types'
 
 const props = defineProps<{ conversation: Conversation }>()
 const emit = defineEmits<{ saved: [] }>()
 
 const fields = (c: Conversation) => ({
-  name: c.name, serviceId: c.serviceId || '', triggerMode: c.triggerMode, contextLimit: c.contextLimit,
+  name: c.name, triggerMode: c.triggerMode, contextLimit: c.contextLimit,
   knowledgeBaseIds: [...(c.knowledgeBaseIds || [])], systemPrompt: c.systemPrompt || '',
   imageLimitMode: c.imageDailyLimit == null ? 'default' : 'custom', imageLimit: c.imageDailyLimit ?? 5,
 })
 const form = reactive(fields(props.conversation))
 const snapshot = ref(JSON.stringify(form))
 const dirty = computed(() => JSON.stringify(form) !== snapshot.value)
-const services = ref<BotService[]>([])
 const knowledgeBases = ref<KnowledgeBase[]>([])
-const loadingServices = ref(false)
 const saving = ref(false)
 
 const triggerHint = computed(() => form.triggerMode === 'smart'
@@ -101,12 +104,7 @@ watch(() => props.conversation, (value) => {
 })
 
 onMounted(async () => {
-  loadingServices.value = true
-  const [kbs, list] = await Promise.allSettled([api.knowledge.list(), botServices(props.conversation.botId).list()])
-  if (kbs.status === 'fulfilled') knowledgeBases.value = kbs.value
-  if (list.status === 'fulfilled') services.value = list.value
-  else ElMessage.error(list.reason instanceof Error ? list.reason.message : 'AI 客服加载失败')
-  loadingServices.value = false
+  try { knowledgeBases.value = await api.knowledge.list() } catch { /* ignore */ }
 })
 
 async function save() {
@@ -125,6 +123,9 @@ async function save() {
 </script>
 
 <style scoped>
+.service-summary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 13px; color: var(--text-2); }
+.service-summary strong { color: var(--text); font-weight: 500; }
+.service-sep { color: var(--faint); }
 .limit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 32px; }
 .limit-input { display: inline-flex; align-items: center; gap: 8px; }
 .limit-input .el-input-number { width: 120px; }

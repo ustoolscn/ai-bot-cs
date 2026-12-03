@@ -79,7 +79,7 @@ func linkHandoffTurn(ctx context.Context, tx pgx.Tx, bot, conv, user, name, mid,
 			return false, nil
 		}
 		var hours handoffHours
-		err = tx.QueryRow(ctx, "SELECT coalesce(s.handoff_hours,'{}'::jsonb) FROM conversations c LEFT JOIN bot_services s ON s.id=c.service_id WHERE c.id=$1", conv).Scan(&hours)
+		err = tx.QueryRow(ctx, "SELECT coalesce(s.handoff_hours,'{}'::jsonb) FROM conversations c LEFT JOIN bot_services s ON s.bot_id=c.bot_id WHERE c.id=$1", conv).Scan(&hours)
 		if err != nil {
 			return false, err
 		}

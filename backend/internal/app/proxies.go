@@ -145,10 +145,25 @@ func (a *App) proxyRoutes(r *gin.RouterGroup) {
 			}
 			passwordEnc = &encrypted
 		}
-		saveSupportRecord(c, a,
-			`INSERT INTO model_proxies(name,address,username,password_enc) VALUES($1,$2,COALESCE($3,''),COALESCE($4,'')) RETURNING id::text`,
-			`UPDATE model_proxies SET name=$1,address=$2,username=COALESCE($3,username),password_enc=COALESCE($4,password_enc) WHERE id=$5 RETURNING id::text`,
-			strings.TrimSpace(in.Name), in.Address, in.Username, passwordEnc)
+		query := `INSERT INTO model_proxies(name,address,username,password_enc) VALUES($1,$2,COALESCE($3,''),COALESCE($4,'')) RETURNING id::text`
+		args := []any{strings.TrimSpace(in.Name), in.Address, in.Username, passwordEnc}
+		if c.Request.Method == "PUT" {
+			query = `UPDATE model_proxies SET name=$1,address=$2,username=COALESCE($3,username),password_enc=COALESCE($4,password_enc) WHERE id=$5 RETURNING id::text`
+			args = append(args, c.Param("item"))
+		}
+		var id string
+		err := a.db.QueryRow(c, query, args...).Scan(&id)
+		var pg *pgconn.PgError
+		switch {
+		case err == nil:
+			ok(c, gin.H{"id": id})
+		case errors.Is(err, pgx.ErrNoRows):
+			fail(c, 404, "not_found", "配置不存在")
+		case errors.As(err, &pg) && (pg.Code == "23503" || pg.Code == "22P02"):
+			fail(c, 400, "invalid_reference", "所选配置不存在，请刷新后重试")
+		default:
+			fail(c, 500, "database_error", "保存配置失败")
+		}
 	}
 	g.POST("", save)
 	g.PUT("/:item", save)

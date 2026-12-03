@@ -51,14 +51,12 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	}
 	req("POST", "auth/login", map[string]string{"username": "admin", "password": "test-password"}, 200)
 	bot := createdID(t, req("POST", "bots", map[string]any{"name": "robot", "appId": "qq", "appSecret": "secret", "enabled": true}, 201))
-	services := "bots/" + bot + "/services"
+	servicePath := "bots/" + bot + "/service"
 	req("PUT", "agent/settings", map[string]any{"liveData": map[string]any{"baseUrl": "https://old.example"}, "liveDataAccessToken": "old-token", "stylePrompt": "global style"}, 200)
 	var cid, mid string
 	check(pool.QueryRow(ctx, `INSERT INTO conversations(channel,bot_id,platform_id,type) VALUES('qq',$1,'group','group') RETURNING id::text`, bot).Scan(&cid))
 	check(pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,content) VALUES('qq',$1,$2,'inbound','hello') RETURNING id::text`, bot, cid).Scan(&mid))
-	newID := createdID(t, req("POST", services, map[string]any{"name": "independent", "instructions": "new role", "settings": map[string]any{"stylePrompt": "short", "toolNames": []string{}, "liveData": map[string]any{"enabled": true, "baseUrl": "https://new.example"}}}, 200))
-	_, err = pool.Exec(ctx, "UPDATE conversations SET service_id=$2 WHERE id=$1", cid, newID)
-	check(err)
+	req("PUT", servicePath, map[string]any{"name": "independent", "instructions": "new role", "settings": map[string]any{"stylePrompt": "short", "toolNames": []string{}, "liveData": map[string]any{"enabled": true, "baseUrl": "https://new.example"}}}, 200)
 	effective := func() agent.Settings {
 		t.Helper()
 		s, role, _, err := a.conversationAgent(ctx, cid, a.agentSettings(ctx))
@@ -72,7 +70,7 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	if s.LiveData.AccessTokenEnc != "" || s.StylePrompt != "short" || toolSelected(&turnRuntime{settings: s}, "publish_html_page") {
 		t.Fatal("service isolation failed")
 	}
-	req("PUT", services+"/"+newID, map[string]any{"name": "independent", "liveDataAccessToken": "new-token"}, 200)
+	req("PUT", servicePath, map[string]any{"name": "independent", "liveDataAccessToken": "new-token"}, 200)
 	check(db.Migrate(ctx, pool))
 	s = effective()
 	token, err := a.cipher.Decrypt(s.LiveData.AccessTokenEnc)
@@ -80,7 +78,7 @@ func TestServiceMergeAndMemory(t *testing.T) {
 	if token != "new-token" {
 		t.Fatal("lost saved token")
 	}
-	raw := string(req("GET", services, nil, 200))
+	raw := string(req("GET", servicePath, nil, 200))
 	if strings.Contains(raw, "accessTokenEnc") || strings.Contains(raw, "new-token") {
 		t.Fatal("service exposed credential")
 	}

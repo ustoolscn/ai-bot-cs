@@ -201,9 +201,13 @@ func (a *App) ackAlerts(c *gin.Context) {
 
 func (a *App) liveRequestSettings(c *gin.Context) (agent.Settings, bool) {
 	s := a.agentSettings(c)
-	id := c.Param("item")
+	botID := c.Param("id")
+	if _, err := a.ensureBotService(c, botID); err != nil {
+		fail(c, 404, "not_found", "机器人不存在")
+		return s, false
+	}
 	var raw []byte
-	if id == "" || a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1 AND id=$2", c.Param("id"), id).Scan(&raw) != nil || json.Unmarshal(raw, &s) != nil {
+	if a.db.QueryRow(c, "SELECT settings FROM bot_services WHERE bot_id=$1", botID).Scan(&raw) != nil || json.Unmarshal(raw, &s) != nil {
 		fail(c, 404, "not_found", "客服不存在")
 		return s, false
 	}

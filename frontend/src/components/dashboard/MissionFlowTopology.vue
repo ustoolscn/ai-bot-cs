@@ -178,10 +178,8 @@ function onNodeClick(evt: NodeMouseEvent) {
   if (data.kind === 'bot') {
     emit('focus', props.focusNodeId === node.id ? null : node.id)
   } else if (data.kind === 'service') {
-    if (data.botId && !data.isVirtualDefault) {
-      emit('navigate', `/bots/${data.botId}/services/${data.rawId}`)
-    } else if (data.botId) {
-      emit('navigate', `/bots/${data.botId}/services`)
+    if (data.botId) {
+      emit('navigate', `/bots/${data.botId}/service`)
     }
   } else if (data.kind === 'memory') {
     emit('navigate', '/memories')

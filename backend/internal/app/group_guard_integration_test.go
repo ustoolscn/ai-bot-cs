@@ -266,10 +266,9 @@ func TestGroupRosterAndGuard(t *testing.T) {
 	count(3, "SELECT count(*) FROM group_guard_actions WHERE event_key='ad' AND status='done'")
 
 	// Configure a TypeSafe decision model for AI join request reviews.
-	var decisionPID, svcID string
+	var decisionPID string
 	check(pool.QueryRow(ctx, `INSERT INTO model_profiles(name,provider,kind,base_url,api_key_enc,model,enabled) VALUES('ts-judge','typesafe','decision',$1,$2,'jev-latest',true) RETURNING id::text`, upstream.URL+"/v1", secret).Scan(&decisionPID))
-	check(pool.QueryRow(ctx, `INSERT INTO bot_services(bot_id,name,decision_profile_id) VALUES($1,'入群审核客服',$2) RETURNING id::text`, bot, decisionPID).Scan(&svcID))
-	_, err = pool.Exec(ctx, `UPDATE conversations SET service_id=$2 WHERE id=$1`, cid, svcID)
+	_, err = pool.Exec(ctx, `INSERT INTO bot_services(bot_id,name,decision_profile_id) VALUES($1,'入群审核客服',$2) ON CONFLICT(bot_id) DO UPDATE SET name=EXCLUDED.name,decision_profile_id=EXCLUDED.decision_profile_id`, bot, decisionPID)
 	check(err)
 
 	invalidPolicy := policy

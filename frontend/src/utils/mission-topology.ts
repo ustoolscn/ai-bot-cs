@@ -105,18 +105,14 @@ export function buildMissionGraph(
   const defaultModel = models.find(m => m.isDefault) || models[0]
   const botRank = new Map(bots.map((b, i) => [b.id, i]))
 
-  // 第 2 列：真实 AI 客服 + 未绑定专属客服的会话自动归属虚拟默认客服
-  const displayServices: ResolvedServiceNode[] = rawServices.map(s => ({ ...s, isVirtualDefault: false }))
-  const realServiceIds = new Set(displayServices.map(s => s.id))
-  const servicesByBot = new Map<string, ResolvedServiceNode[]>()
-  for (const s of displayServices) {
-    const arr = servicesByBot.get(s.botId) || []
-    arr.push(s)
-    servicesByBot.set(s.botId, arr)
+  // 第 2 列：严格 1:1，每个机器人对应唯一 1 个 AI 客服节点（未初始化时回退虚拟默认节点）
+  const realServiceByBot = new Map<string, ResolvedServiceNode>()
+  for (const s of rawServices) {
+    if (!realServiceByBot.has(s.botId)) {
+      realServiceByBot.set(s.botId, { ...s, isVirtualDefault: false })
+    }
   }
 
-  // 检查是否需要为未显式绑定客服的会话（或零客服机器人）创建虚拟默认客服
-  const unboundConvCountByBot = new Map<string, number>()
   const botKBSetMap = new Map<string, Set<string>>()
   const addBotKB = (botId: string, kbId: string) => {
     if (!botId || !kbId) return
@@ -125,52 +121,48 @@ export function buildMissionGraph(
     botKBSetMap.set(botId, set)
   }
 
-  for (const s of displayServices) {
+  for (const s of realServiceByBot.values()) {
     for (const kbId of s.knowledgeBaseIds || []) addBotKB(s.botId, kbId)
   }
 
+  const convCountByBot = new Map<string, number>()
   for (const c of conversations) {
     for (const kbId of c.knowledgeBaseIds || []) addBotKB(c.botId, kbId)
-    if (!c.serviceId || !realServiceIds.has(c.serviceId)) {
-      unboundConvCountByBot.set(c.botId, (unboundConvCountByBot.get(c.botId) || 0) + 1)
-    }
+    convCountByBot.set(c.botId, (convCountByBot.get(c.botId) || 0) + 1)
   }
 
   const virtualDefaultIdForBot = (botId: string) => `default:${botId}`
+  const serviceByBot = new Map<string, ResolvedServiceNode>()
+  const displayServices: ResolvedServiceNode[] = []
   for (const b of bots) {
-    const hasReal = (servicesByBot.get(b.id)?.length || 0) > 0
-    const unboundCount = unboundConvCountByBot.get(b.id) || 0
-    if (unboundCount > 0 || !hasReal) {
-      const virtualSvc: ResolvedServiceNode = {
-        id: virtualDefaultIdForBot(b.id),
-        botId: b.id,
-        name: '默认接待客服',
-        chatProfileId: defaultModel?.id,
-        modelName: b.defaultModelName || defaultModel?.name || defaultModel?.model || '默认对话模型',
-        knowledgeBaseIds: [],
-        conversationCount: unboundCount,
-        isVirtualDefault: true,
-      }
-      displayServices.push(virtualSvc)
-      const arr = servicesByBot.get(b.id) || []
-      arr.push(virtualSvc)
-      servicesByBot.set(b.id, arr)
-    }
+    const real = realServiceByBot.get(b.id)
+    const svc: ResolvedServiceNode = real
+      ? { ...real, conversationCount: real.conversationCount ?? (convCountByBot.get(b.id) || 0) }
+      : {
+          id: virtualDefaultIdForBot(b.id),
+          botId: b.id,
+          name: b.name || '默认接待客服',
+          chatProfileId: defaultModel?.id,
+          modelName: b.defaultModelName || defaultModel?.name || defaultModel?.model || '默认对话模型',
+          knowledgeBaseIds: [],
+          conversationCount: convCountByBot.get(b.id) || 0,
+          isVirtualDefault: true,
+        }
+    serviceByBot.set(b.id, svc)
+    displayServices.push(svc)
   }
 
-  // 客服按机器人顺序聚类
+  // 客服按机器人顺序排列
   const sortedServices = [...displayServices].sort((a, b) => {
     const ra = botRank.get(a.botId) ?? 999
     const rb = botRank.get(b.botId) ?? 999
     if (ra !== rb) return ra - rb
-    if (Boolean(a.isVirtualDefault) !== Boolean(b.isVirtualDefault)) return a.isVirtualDefault ? 1 : -1
     return a.name.localeCompare(b.name)
   })
   const serviceRank = new Map(sortedServices.map((s, i) => [s.id, i]))
 
   const resolveConvServiceId = (c: SystemTopology['conversations'][number]): string => {
-    if (c.serviceId && realServiceIds.has(c.serviceId)) return c.serviceId
-    return virtualDefaultIdForBot(c.botId)
+    return serviceByBot.get(c.botId)?.id ?? virtualDefaultIdForBot(c.botId)
   }
 
   // 第 1 列：会话按所属客服聚类排列，减少 1→2 列交叉
@@ -265,7 +257,6 @@ export function buildMissionGraph(
   const botYs = distributeCenterY(bots.length, totalH, botSpan)
   bots.forEach((b, idx) => {
     const id = `bot:${b.id}`
-    const svcCount = (servicesByBot.get(b.id) || []).filter(s => !s.isVirtualDefault).length
     nodeMap.set(id, {
       id,
       type: 'mission',
@@ -277,7 +268,7 @@ export function buildMissionGraph(
         rawId: b.id,
         title: b.name,
         subtitle: b.enabled
-          ? `${svcCount ? `${svcCount} 客服 · ` : ''}${b.conversationCount} 会话 · 24h ${b.messages24h}`
+          ? `${b.conversationCount} 会话 · 24h ${b.messages24h}`
           : '已停用',
         state: 'idle',
         enabled: b.enabled,
@@ -447,18 +438,14 @@ export function buildMissionGraph(
       : Array.from(nodeMap.values()).find(n => n.data?.kind === 'conv' && n.data.title === flow.conversationName)
 
     const resolveServiceNode = (): Node<MissionNodeData> | undefined => {
+      const botSvc = serviceByBot.get(botNode.data!.rawId)
+      if (botSvc && nodeMap.has(`service:${botSvc.id}`)) {
+        return nodeMap.get(`service:${botSvc.id}`)
+      }
       if (flow.serviceId && nodeMap.has(`service:${flow.serviceId}`)) {
         return nodeMap.get(`service:${flow.serviceId}`)
       }
-      if (convNode) {
-        const cItem = sortedConvs.find(c => c.id === convNode.data?.rawId)
-        if (cItem) {
-          const sid = `service:${resolveConvServiceId(cItem)}`
-          if (nodeMap.has(sid)) return nodeMap.get(sid)
-        }
-      }
-      const fallbackSvc = servicesByBot.get(botNode.data!.rawId)?.[0]
-      return fallbackSvc ? nodeMap.get(`service:${fallbackSvc.id}`) : undefined
+      return undefined
     }
 
     const resolveKBIds = (): string[] => {

@@ -197,9 +197,10 @@ func TestTypeSafeInboxRouting(t *testing.T) {
 		t.Fatalf("preview: %v", preview)
 	}
 	check(pool.QueryRow(ctx, `INSERT INTO bots(name,app_id,app_secret_enc) VALUES('小吉','app',$1) RETURNING id::text`, enc).Scan(&bot))
-	services := admin.URL + "/api/bots/" + bot + "/services"
-	requestJSON(t, client, "POST", services, map[string]string{"name": "无效", "chatProfileId": pid}, 400)
-	service = createdID(t, requestJSON(t, client, "POST", services, map[string]string{"name": "小吉", "decisionProfileId": pid}, 200))
+	serviceURL := admin.URL + "/api/bots/" + bot + "/service"
+	requestJSON(t, client, "PUT", serviceURL, map[string]string{"name": "无效", "chatProfileId": pid}, 400)
+	service = createdID(t, requestJSON(t, client, "PUT", serviceURL, map[string]string{"name": "小吉", "decisionProfileId": pid}, 200))
+	_ = service
 
 	for _, tc := range []struct {
 		mode, msg, status, detail string
@@ -214,7 +215,7 @@ func TestTypeSafeInboxRouting(t *testing.T) {
 	} {
 		var cid, mid, status, detail string
 		var excluded bool
-		check(pool.QueryRow(ctx, `INSERT INTO conversations(channel,bot_id,platform_id,type,trigger_mode,service_id) VALUES('qq',$1,$2,'group',$3,$4) RETURNING id::text`, bot, tc.msg, tc.mode, service).Scan(&cid))
+		check(pool.QueryRow(ctx, `INSERT INTO conversations(channel,bot_id,platform_id,type,trigger_mode) VALUES('qq',$1,$2,'group',$3) RETURNING id::text`, bot, tc.msg, tc.mode).Scan(&cid))
 		check(pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,event_type,sender_id,platform_message_id,content,status) VALUES('qq',$1,$2,'inbound','GROUP_MESSAGE_CREATE','member',$3,$3,'received') RETURNING id::text`, bot, cid, tc.msg).Scan(&mid))
 		_, err = pool.Exec(ctx, `INSERT INTO inbox_tasks(message_id) VALUES($1)`, mid)
 		check(err)

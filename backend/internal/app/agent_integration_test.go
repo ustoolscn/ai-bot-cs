@@ -301,10 +301,11 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		return createdID(t, requestJSON(t, client, http.MethodPost, server.URL+"/api/"+path, fields, http.StatusOK))
 	}
 	serviceProfileID := create("model-profiles", map[string]any{"name": "客服专用", "kind": "chat", "baseUrl": mock.URL + "/v1", "apiKey": "k", "model": "service-chat", "enabled": true, "inputPricePerMillion": 2, "outputPricePerMillion": 4, "cacheReadPricePerMillion": 1, "cacheWritePricePerMillion": 3})
-	requestJSON(t, client, http.MethodPost, server.URL+"/api/bots/"+botID+"/services", map[string]any{"name": "接入小助手", "chatProfileId": embID}, http.StatusBadRequest)
-	requestJSON(t, client, http.MethodPost, server.URL+"/api/bots/"+botID+"/services", map[string]any{"name": "无效等待", "settings": map[string]int{"replyQuietSeconds": 9, "replyMaxWaitSeconds": 4}}, http.StatusBadRequest)
-	serviceID := create("bots/"+botID+"/services", map[string]any{"name": "接入小助手", "instructions": "解答接入流程问题", "settings": map[string]any{"replyQuietSeconds": 1, "replyMaxWaitSeconds": 4, "stylePrompt": "初始表达习惯"}, "chatProfileId": serviceProfileID, "decisionProfileId": chatID, "simpleProfileId": chatID})
-	liveJSON := requestJSON(t, client, http.MethodPost, server.URL+"/api/bots/"+botID+"/services/"+serviceID+"/live-data/refresh", nil, http.StatusOK)
+	serviceURL := server.URL + "/api/bots/" + botID + "/service"
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "接入小助手", "chatProfileId": embID}, http.StatusBadRequest)
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "无效等待", "settings": map[string]int{"replyQuietSeconds": 9, "replyMaxWaitSeconds": 4}}, http.StatusBadRequest)
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "接入小助手", "instructions": "解答接入流程问题", "settings": map[string]any{"replyQuietSeconds": 1, "replyMaxWaitSeconds": 4, "stylePrompt": "初始表达习惯"}, "chatProfileId": serviceProfileID, "decisionProfileId": chatID, "simpleProfileId": chatID}, http.StatusOK)
+	liveJSON := requestJSON(t, client, http.MethodPost, serviceURL+"/live-data/refresh", nil, http.StatusOK)
 	if !bytes.Contains(liveJSON, []byte(`"modelCount":1`)) || !bytes.Contains(liveJSON, []byte("get_group_status")) {
 		t.Fatalf("live data: %s", liveJSON)
 	}
@@ -312,14 +313,11 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM knowledge_entries WHERE source='announcement'").Scan(&entries); err != nil || entries != 0 {
 		t.Fatal("manual sync created announcement entries", entries, err)
 	}
-	otherBotID := createdID(t, requestJSON(t, client, http.MethodPost, server.URL+"/api/bots", map[string]any{"name": "另一个机器人", "appId": "another", "appSecret": botSecret, "enabled": true}, http.StatusCreated))
-	otherServiceID := create("bots/"+otherBotID+"/services", map[string]any{"name": "其他客服"})
-	requestJSON(t, client, http.MethodPut, server.URL+"/api/conversations/"+convID, map[string]any{"triggerMode": "mention_only", "contextLimit": 20, "serviceId": otherServiceID}, http.StatusBadRequest)
 	requestJSON(t, client, http.MethodPut, server.URL+"/api/conversations/"+convID, map[string]any{
-		"name": "群", "serviceId": serviceID, "triggerMode": "smart", "systemPrompt": "你是客服。", "chatProfileId": chatID, "enabled": true, "contextLimit": 20, "knowledgeBaseIds": []string{kbID},
+		"name": "群", "triggerMode": "smart", "systemPrompt": "你是客服。", "chatProfileId": chatID, "enabled": true, "contextLimit": 20, "knowledgeBaseIds": []string{kbID},
 	}, http.StatusOK)
 
-	requestJSON(t, client, http.MethodPut, server.URL+"/api/bots/"+botID+"/services/"+serviceID, map[string]any{"name": "接入小助手", "settings": map[string]any{"stylePrompt": "使用更新后的表达习惯"}}, http.StatusOK)
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "接入小助手", "settings": map[string]any{"stylePrompt": "使用更新后的表达习惯"}}, http.StatusOK)
 	// This scenario exercises a follow-up to an earlier, already judged turn.
 	eventually(t, 5*time.Second, "first turn judged", func() (bool, error) {
 		var done bool
@@ -638,10 +636,7 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		t.Fatalf("skipped casual messages=%d err=%v", skipped, err)
 	}
 	profile := create("model-profiles", map[string]any{"name": "联网推送", "kind": "chat", "baseUrl": mock.URL + "/v1", "apiKey": "k", "model": "search-model", "enabled": true, "webSearchMode": "responses"})
-	scheduledService := create("bots/"+botID+"/services", map[string]any{"name": "资讯客服", "chatProfileId": profile})
-	requestJSON(t, client, http.MethodPut, server.URL+"/api/conversations/"+convID, map[string]any{
-		"name": "群", "serviceId": scheduledService, "triggerMode": "smart", "systemPrompt": "你是客服。", "chatProfileId": chatID, "enabled": true, "contextLimit": 20, "knowledgeBaseIds": []string{kbID},
-	}, http.StatusOK)
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "资讯客服", "chatProfileId": profile}, http.StatusOK)
 	format := "text"
 	if browserPath() != "" {
 		format = "image"
@@ -666,9 +661,7 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		}
 		return n == 1 && sent == 1, err
 	})
-	requestJSON(t, client, http.MethodPut, server.URL+"/api/conversations/"+convID, map[string]any{
-		"name": "群", "serviceId": serviceID, "triggerMode": "smart", "systemPrompt": "你是客服。", "chatProfileId": chatID, "enabled": true, "contextLimit": 20, "knowledgeBaseIds": []string{kbID},
-	}, http.StatusOK)
+	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "接入小助手", "chatProfileId": serviceProfileID}, http.StatusOK)
 	if format == "image" {
 		found := false
 		for _, payload := range mock.Sends() {

@@ -1,8 +1,10 @@
 <template>
   <div ref="pageRef" class="content-page">
-    <PageHeader :title="isNew ? '添加 AI 客服' : form?.name || 'AI 客服'" :back="{ label: (botName || '机器人') + ' 的 AI 客服', to: { name: 'bot-services', params: { id: botId } } }">
-      <el-button v-if="!isNew && form" :icon="Delete" :loading="removing" @click="remove">删除客服</el-button>
-    </PageHeader>
+    <PageHeader
+      :title="(botName ? `${botName} · ` : '') + (form?.name || 'AI 客服配置')"
+      :back="{ label: '机器人与客服', to: '/bots' }"
+      description="一个 QQ 机器人对应唯一一位专属 AI 客服，自动接待该机器人下的全部群聊与私聊。"
+    />
 
     <div v-if="form" class="settings-layout">
       <nav class="settings-toc" aria-label="设置目录">
@@ -131,7 +133,7 @@
               <div class="setting-row"><div><strong>报价附带说明</strong></div><el-input v-model="live.priceNote" /></div>
             </template>
           </div>
-          <div v-if="!isNew" class="settings-card live-card">
+          <div class="settings-card live-card">
             <LiveDataPanel ref="livePanel" :source="liveSource" :blocked-reason="liveBlockedReason" />
           </div>
         </section>
@@ -197,8 +199,8 @@
             <el-icon><WarningFilled /></el-icon>
             <span>有未保存的修改</span>
             <span class="spacer" />
-            <el-button v-if="!isNew" @click="discard">放弃修改</el-button>
-            <el-button type="primary" :loading="saving" :disabled="!form.name.trim()" @click="save">{{ isNew ? '创建客服' : '保存设置' }}</el-button>
+            <el-button @click="discard">放弃修改</el-button>
+            <el-button type="primary" :loading="saving" :disabled="!form.name.trim()" @click="save">保存设置</el-button>
           </div>
         </transition>
       </div>
@@ -210,7 +212,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave } from 'vue-router'
 import { Delete, Plus, WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
@@ -219,13 +221,12 @@ import LiveDataPanel from '@/components/agent/LiveDataPanel.vue'
 import StatusStylePicker from '@/components/agent/StatusStylePicker.vue'
 import { api } from '@/api'
 import { agentApi, defaultCompanionSettings, type Skill, type StatusImageStyle } from '@/api/agent'
-import { botServices, type BotService, type HandoffHours } from '@/api/services'
+import { botService, type BotService, type HandoffHours } from '@/api/services'
 import { animateStagger } from '@/utils/motion'
 import type { KnowledgeBase, ModelProfile } from '@/types'
 
 const pageRef = ref<HTMLElement>()
-const props = defineProps<{ botId: string; serviceId: string }>()
-const router = useRouter()
+const props = defineProps<{ botId: string }>()
 const sections = [
   { id: 'basic', label: '基本信息' },
   { id: 'persona', label: '客服人格' },
@@ -242,7 +243,6 @@ const toolLabels: Record<string, string> = {
   handoff_to_human: '转人工', quote_previous_reply: '引用之前的回复', generate_image: '生成图片',
 }
 
-const isNew = computed(() => props.serviceId === 'new')
 const form = ref<BotService | null>(null)
 const snapshot = ref('')
 const hours = ref<HandoffHours>({ enabled: false, start: '09:00', end: '18:00' })
@@ -272,8 +272,8 @@ const statusStyle = computed({
   get: () => live.value.statusImageStyle || (live.value.statusPageUrl ? 'page' : 'brief'),
   set: (value: StatusImageStyle) => { live.value.statusImageStyle = value },
 })
-const liveSource = computed(() => botServices(props.botId).liveData(props.serviceId))
-const dirty = computed(() => !!form.value && (isNew.value || JSON.stringify(form.value) !== snapshot.value || hoursDirty.value || !!accessToken.value.trim() || clearToken.value))
+const liveSource = computed(() => botService(props.botId).liveData())
+const dirty = computed(() => !!form.value && (JSON.stringify(form.value) !== snapshot.value || hoursDirty.value || !!accessToken.value.trim() || clearToken.value))
 const liveBlockedReason = computed(() => {
   if (dirty.value) return '先保存修改再同步。'
   if (!JSON.parse(snapshot.value || '{}')?.settings?.liveData?.enabled) return '启用并保存后才能同步。'
@@ -300,8 +300,9 @@ function apply(value: BotService) {
 async function load() {
   loadError.value = ''
   try {
-    const [list, bots, profiles, kbs, skillList, tools, defaults] = await Promise.all([
-      botServices(props.botId).list(), api.bots.list(), api.models.list(), api.knowledge.list(), agentApi.skills.list(), agentApi.tools.list(), agentApi.settings.get(),
+    const svcApi = botService(props.botId)
+    const [svc, svcHours, bots, profiles, kbs, skillList, tools] = await Promise.all([
+      svcApi.get(), svcApi.handoffHours().get(), api.bots.list(), api.models.list(), api.knowledge.list(), agentApi.skills.list(), agentApi.tools.list(),
     ])
     botName.value = bots.find(b => b.id === props.botId)?.name || ''
     models.value = profiles
@@ -311,22 +312,8 @@ async function load() {
       ...tools.builtin.map(t => ({ name: t.name, label: toolLabels[t.name] || t.name })),
       ...tools.custom.filter(t => t.enabled).map(t => ({ name: t.name, label: t.name })),
     ]
-    if (isNew.value) {
-      apply({
-        id: '', name: '', instructions: '', chatProfileId: '', imageProfileId: '', simpleProfileId: '', decisionProfileId: '',
-        settings: {
-          stylePrompt: defaults.stylePrompt, examples: structuredClone(defaults.examples || []), companion: structuredClone(defaults.companion || defaultCompanionSettings()), toolsEnabled: defaults.toolsEnabled, maxToolSteps: defaults.maxToolSteps,
-          skillIds: null, toolNames: null, knowledgeBaseIds: null, evaluationEnabled: defaults.evaluationEnabled, staffMiningEnabled: defaults.staffMiningEnabled,
-          autoPublishStaff: defaults.autoPublishStaff, autoOverwriteKnowledge: defaults.autoOverwriteKnowledge ?? true, autoPublishMinConfidence: defaults.autoPublishMinConfidence, learningKnowledgeBaseId: defaults.learningKnowledgeBaseId,
-          handoffPauseMinutes: defaults.handoffPauseMinutes, replyQuietSeconds: defaults.replyQuietSeconds || 6, replyMaxWaitSeconds: defaults.replyMaxWaitSeconds || 20, liveData: { ...defaults.liveData, enabled: false, baseUrl: '', hasAccessToken: false, userId: '', statusPageUrl: '' },
-        },
-      })
-    } else {
-      const found = list.find(s => s.id === props.serviceId)
-      if (!found) { loadError.value = '找不到这个 AI 客服，可能已被删除。'; return }
-      apply(found)
-      applyHours(await botServices(props.botId).handoffHours(found.id).get())
-    }
+    apply(svc)
+    applyHours(svcHours)
     nextTick(() => { observeSections(); animateStagger(pageRef.value) })
   } catch (error) {
     loadError.value = error instanceof Error ? error.message : '加载失败'
@@ -339,37 +326,18 @@ async function save() {
   if (hours.value.enabled && hours.value.start === hours.value.end) { ElMessage.error('人工服务的开始和结束时间不能相同'); return }
   saving.value = true
   try {
+    const svcApi = botService(props.botId)
     const record = { ...form.value, settings: { ...form.value.settings, examples: form.value.settings.examples.filter(e => e.question.trim() && e.answer.trim()) } }
     const token = accessToken.value.trim() ? accessToken.value.trim() : clearToken.value ? '' : undefined
-    const { id } = await botServices(props.botId).save(record, token)
-    if (isNew.value || hoursDirty.value) applyHours(await botServices(props.botId).handoffHours(id || form.value.id).save(hours.value))
-    ElMessage.success(isNew.value ? '客服已创建' : '设置已保存')
+    await svcApi.save(record, token)
+    if (hoursDirty.value) applyHours(await svcApi.handoffHours().save(hours.value))
+    ElMessage.success('设置已保存')
     snapshot.value = JSON.stringify(form.value)
-    if (isNew.value) { await router.replace({ name: 'bot-service', params: { id: props.botId, serviceId: id } }); return }
     await load()
     livePanel.value?.load()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '保存失败')
   } finally { saving.value = false }
-}
-
-const removing = ref(false)
-let removed = false
-async function remove() {
-  if (!form.value) return
-  const name = snapshot.value ? JSON.parse(snapshot.value).name || '这个客服' : '这个客服'
-  try {
-    await ElMessageBox.confirm(`删除后无法恢复。原来由「${name}」接待的群会解除绑定，按群自己的接待设置继续运行；它的人设、示例对话、网站接入和人工服务时间一并清除。聊天记录、记忆和质检记录保留。`, `删除 AI 客服「${name}」？`, { confirmButtonText: '删除客服', cancelButtonText: '取消', type: 'warning', confirmButtonClass: 'el-button--danger' })
-  } catch { return }
-  removing.value = true
-  try {
-    await botServices(props.botId).remove(form.value.id)
-    removed = true
-    ElMessage.success(`已删除「${name}」`)
-    await router.replace({ name: 'bot-services', params: { id: props.botId } })
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '删除失败')
-  } finally { removing.value = false }
 }
 
 let observer: IntersectionObserver | undefined
@@ -382,16 +350,15 @@ function observeSections() {
   sections.forEach(s => { const el = document.getElementById(s.id); if (el) observer!.observe(el) })
 }
 function scrollTo(id: string) { activeSection.value = id; document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
-function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value && !isNew.value) { event.preventDefault(); event.returnValue = '' } }
+function beforeUnload(event: BeforeUnloadEvent) { if (dirty.value) { event.preventDefault(); event.returnValue = '' } }
 onBeforeRouteLeave(async () => {
-  if (removed || !dirty.value || saving.value) return true
-  if (isNew.value && !form.value?.name.trim()) return true
+  if (!dirty.value || saving.value) return true
   try {
     await ElMessageBox.confirm('还有未保存的修改，离开后会丢失。', '离开此页？', { confirmButtonText: '不保存，离开', cancelButtonText: '留下', type: 'warning' })
     return true
   } catch { return false }
 })
-watch(() => [props.botId, props.serviceId], () => { form.value = null; load() })
+watch(() => props.botId, () => { form.value = null; load() })
 onMounted(() => { load(); window.addEventListener('beforeunload', beforeUnload) })
 onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('beforeunload', beforeUnload) })
 </script>

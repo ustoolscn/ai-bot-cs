@@ -41,9 +41,18 @@ func (h handoffHours) notice() hoursClosed {
 	return hoursClosed(fmt.Sprintf("目前不在人工服务时间，人工客服每天北京时间 %s 至 %s 在线。您可以在服务时间内再联系人工，也可以继续向我提问。", h.Start, h.End))
 }
 func (a *App) handoffHoursAPI(c *gin.Context) {
+	botID := c.Param("id")
+	if _, err := a.ensureBotService(c, botID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail(c, 404, "not_found", "机器人不存在")
+			return
+		}
+		fail(c, 500, "database_error", "读写服务时间失败")
+		return
+	}
 	var h handoffHours
-	query := "SELECT handoff_hours FROM bot_services WHERE bot_id=$1 AND id=$2"
-	args := []any{c.Param("id"), c.Param("item")}
+	query := "SELECT handoff_hours FROM bot_services WHERE bot_id=$1"
+	args := []any{botID}
 	if c.Request.Method == "PUT" {
 		var in struct {
 			Enabled    *bool
@@ -58,7 +67,7 @@ func (a *App) handoffHoursAPI(c *gin.Context) {
 			fail(c, 400, "invalid_hours", "起止时间须为不同的 HH:mm")
 			return
 		}
-		query = "UPDATE bot_services SET handoff_hours=$3 WHERE bot_id=$1 AND id=$2 RETURNING handoff_hours"
+		query = "UPDATE bot_services SET handoff_hours=$2 WHERE bot_id=$1 RETURNING handoff_hours"
 		args = append(args, h)
 	}
 	err := a.db.QueryRow(c, query, args...).Scan(&h)

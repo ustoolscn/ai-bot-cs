@@ -69,7 +69,7 @@ func TestDeleteKnowledgeBase(t *testing.T) {
 	other := scalar("INSERT INTO knowledge_bases(name) VALUES('other') RETURNING id")
 	bot := scalar("INSERT INTO bots(name,app_id,app_secret_enc) VALUES('bot','b','s') RETURNING id")
 	svc := scalar("INSERT INTO bot_services(bot_id,name,settings) VALUES($1,'客服',jsonb_build_object('knowledgeBaseIds',jsonb_build_array($2::text,$3::text),'learningKnowledgeBaseId',$2::text)) RETURNING id", bot, kb, other)
-	conv := scalar("INSERT INTO conversations(bot_id,channel,platform_id,type,name,service_id) VALUES($1,'qq','group','group','测试群',$2) RETURNING id", bot, svc)
+	conv := scalar("INSERT INTO conversations(bot_id,channel,platform_id,type,name) VALUES($1,'qq','group','group','测试群') RETURNING id", bot)
 	exec("INSERT INTO conversation_knowledge_bases VALUES($1,$2)", conv, kb)
 	msg := scalar("INSERT INTO messages(channel,bot_id,conversation_id,direction) VALUES('qq',$1,$2,'inbound') RETURNING id", bot, conv)
 	exec("UPDATE messages SET knowledge_base_id=$1 WHERE id=$2", kb, msg)
