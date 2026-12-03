@@ -20,7 +20,7 @@
       class="m-handle"
     />
     <Handle
-      v-if="data.kind === 'conv' || data.kind === 'service' || data.kind === 'bot'"
+      v-if="data.kind === 'conv' || data.kind === 'bot'"
       id="right"
       type="source"
       :position="Position.Right"
@@ -33,7 +33,7 @@
       <span v-if="data.kind === 'conv'" class="m-kind-tag" :class="data.convType">
         {{ data.convType === 'private' ? '私' : '群' }}
       </span>
-      <span v-else-if="data.kind === 'service'" class="m-kind-tag service">客服</span>
+      <span v-else-if="data.kind === 'bot'" class="m-kind-tag bot">客服</span>
       <strong class="m-node-title">{{ data.title }}</strong>
 
       <em v-if="data.hitLabel" class="m-pill green">{{ data.hitLabel }}</em>
@@ -41,31 +41,30 @@
       <span v-else-if="data.meta" class="m-meta">{{ data.meta }}</span>
     </div>
 
-    <!-- AI 客服第二行：直接展示该客服绑定的大模型 + 生成高亮脉冲 -->
-    <div v-if="data.kind === 'service'" class="m-model-line">
+    <!-- 机器人 / 专属 AI 客服第二行：直接展示绑定大模型与会话统计 -->
+    <div v-if="data.kind === 'bot'" class="m-model-line">
       <span class="m-model-badge" :class="{ active: data.modelActive }">
         <i class="m-model-dot" />
         <span class="m-model-name">{{ data.modelName || '系统默认模型' }}</span>
         <em v-if="data.modelActive" class="m-model-run">生成中</em>
       </span>
-      <span class="m-svc-sub">{{ data.subtitle }}</span>
+      <span class="m-bot-sub">{{ data.subtitle }}</span>
     </div>
 
-    <!-- 机器人特有第二行统计 -->
-    <div v-else-if="data.kind === 'bot'" class="m-node-sub">
-      {{ data.subtitle }}
-    </div>
-
-    <!-- 底部固定高度槽位：会话、客服与机器人在待命/工作时等高切换，永不撑高卡片 -->
+    <!-- 底部固定高度槽位：会话与机器人在待命/工作时等高切换，永不撑高卡片 -->
     <div
-      v-if="data.kind === 'conv' || data.kind === 'service' || data.kind === 'bot'"
+      v-if="data.kind === 'conv' || data.kind === 'bot'"
       class="m-node-slot"
       :class="{ live: !!data.liveMessage }"
     >
       <span class="m-slot-text">
         {{
           data.liveMessage
-            || (data.kind === 'conv' ? data.subtitle : data.kind === 'service' ? '专属客服待命中' : '机器人网关在线')
+            || (data.kind === 'conv'
+              ? data.subtitle
+              : data.serviceName
+                ? `人设：${data.serviceName} · 待命中`
+                : '专属客服待命中')
         }}
       </span>
       <em v-if="data.liveMessages && data.liveMessages.length > 1" class="m-multi-tag">
@@ -89,6 +88,7 @@ const props = defineProps<NodeProps<MissionNodeData>>()
 
 const nodeTooltip = computed(() => {
   const lines = [props.data.title]
+  if (props.data.serviceName) lines.push(`专属客服：${props.data.serviceName}`)
   if (props.data.modelName) lines.push(`模型：${props.data.modelName}`)
   if (props.data.subtitle) lines.push(props.data.subtitle)
   if (props.data.liveMessages?.length) {
@@ -105,7 +105,7 @@ const nodeTooltip = computed(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  width: 206px;
+  width: 214px;
   height: 64px;
   padding: 8px 11px;
   border-radius: 11px;
@@ -117,23 +117,16 @@ const nodeTooltip = computed(() => {
   overflow: hidden;
   transition: border-color 0.2s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 }
-.m-node.kind-service {
-  width: 224px;
+.m-node.kind-bot {
+  width: 248px;
   height: 92px;
   padding: 8px 11px;
-  border-color: rgba(129, 140, 248, 0.36);
-  background: linear-gradient(160deg, rgba(19, 26, 56, 0.95), rgba(10, 16, 34, 0.94));
-}
-.m-node.kind-bot {
-  width: 206px;
-  height: 84px;
-  padding: 8px 11px;
-  border-color: rgba(52, 211, 153, 0.32);
-  background: linear-gradient(160deg, rgba(13, 28, 48, 0.95), rgba(9, 15, 30, 0.94));
+  border-color: rgba(52, 211, 153, 0.36);
+  background: linear-gradient(160deg, rgba(16, 28, 52, 0.96), rgba(9, 15, 32, 0.94));
 }
 .m-node.kind-memory,
 .m-node.kind-kb {
-  width: 228px;
+  width: 232px;
   height: 64px;
 }
 
@@ -162,10 +155,6 @@ const nodeTooltip = computed(() => {
 .m-node.kind-kb.state-running {
   border-color: rgba(52, 211, 153, 0.9);
   box-shadow: 0 0 26px rgba(52, 211, 153, 0.3);
-}
-.m-node.kind-service.state-running {
-  border-color: rgba(129, 140, 248, 0.9);
-  box-shadow: 0 0 26px rgba(129, 140, 248, 0.28);
 }
 .m-node.state-done {
   border-color: rgba(52, 211, 153, 0.55);
@@ -199,7 +188,6 @@ const nodeTooltip = computed(() => {
   background: #64748b;
 }
 .m-node-dot.conv { background: #38bdf8; }
-.m-node-dot.service { background: #60a5fa; }
 .m-node-dot.bot { background: #34d399; }
 .m-node-dot.memory { background: #e879f9; }
 .m-node-dot.kb { background: #34d399; }
@@ -225,9 +213,9 @@ const nodeTooltip = computed(() => {
   background: rgba(192, 132, 252, 0.18);
   color: #e9d5ff;
 }
-.m-kind-tag.service {
-  background: rgba(96, 165, 250, 0.18);
-  color: #93c5fd;
+.m-kind-tag.bot {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
 }
 
 .m-model-line {
@@ -277,10 +265,10 @@ const nodeTooltip = computed(() => {
   font-weight: 700;
   color: #a5b4fc;
 }
-.m-svc-sub {
+.m-bot-sub {
   flex: none;
   font-size: 10px;
-  color: #64748b;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
 }
 
@@ -303,7 +291,7 @@ const nodeTooltip = computed(() => {
 
 .m-pill {
   flex: none;
-  max-width: 104px;
+  max-width: 108px;
   padding: 1px 6px;
   border-radius: 999px;
   font-size: 10px;

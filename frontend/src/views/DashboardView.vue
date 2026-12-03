@@ -338,7 +338,7 @@ const missionFlows = computed((): MissionFlow[] => {
       const steps = buildLivePipelineSteps({ isLive: true, timeline: task.timeline, activeStage: task.stage })
       const activeStep = steps.find(s => s.status === 'active') || steps[0]
       return {
-        id: task.id, botId: task.botId, botName: task.bot, serviceId: task.serviceId, serviceName: task.serviceName,
+        id: task.id, botId: task.botId, botName: task.bot,
         conversationId: task.conversationId, conversationName: task.conversation, sender: task.sender || '用户',
         question: mentions(task.question, task.mentionNames) || '（图片或表情）', stage: task.stage,
         stepKey: activeStep.key, stepLabel: activeStep.label, stepSub: activeStep.subLabel,
@@ -353,7 +353,7 @@ const missionFlows = computed((): MissionFlow[] => {
       const steps = replayStepsFor(item)
       const activeStep = steps.find(s => s.status === 'active') || steps[0]
       return {
-        id: r.id, botId: r.botId, botName: r.bot, serviceId: r.serviceId, serviceName: r.serviceName,
+        id: r.id, botId: r.botId, botName: r.bot,
         conversationId: r.conversationId, conversationName: r.conversation, sender: r.sender || '用户',
         question: mentions(r.content, r.mentionNames) || '（没有文字内容）', stage: activeStep.label,
         stepKey: activeStep.key, stepLabel: activeStep.label, stepSub: activeStep.subLabel,
@@ -416,7 +416,7 @@ async function load(background: unknown = false) {
 }
 
 onMounted(() => { void load() })
-useAdminEvents(['messages', 'system_alerts', 'inbox_tasks', 'outbox_tasks', 'model_calls', 'handoffs', 'knowledge_candidates', 'agent_runs', 'bots', 'message_stages', 'group_reviews', 'knowledge_documents'], () => load(true))
+useAdminEvents(['messages', 'system_alerts', 'inbox_tasks', 'outbox_tasks', 'model_calls', 'handoffs', 'knowledge_candidates', 'agent_runs', 'bots', 'bot_services', 'message_stages', 'group_reviews', 'knowledge_documents'], () => load(true))
 </script>
 
 <style scoped>

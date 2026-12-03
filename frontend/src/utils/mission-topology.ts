@@ -2,15 +2,13 @@ import { Position, type Edge, type Node } from '@vue-flow/core'
 import type { HitKnowledgeBase, PipelineOutcome, SystemTopology, TopologyService } from '@/types'
 import type { LivePipelineStep } from './pipeline-steps'
 
-export type MissionNodeKind = 'conv' | 'service' | 'bot' | 'memory' | 'kb'
+export type MissionNodeKind = 'conv' | 'bot' | 'memory' | 'kb'
 export type MissionNodeState = 'idle' | 'running' | 'done' | 'error'
 
 export interface MissionFlow {
   id: string
   botId?: string
   botName?: string
-  serviceId?: string
-  serviceName?: string
   conversationId?: string
   conversationName?: string
   sender: string
@@ -33,11 +31,11 @@ export interface MissionNodeData {
   rawId: string
   botId?: string
   title: string
+  serviceName?: string
   subtitle: string
   meta?: string
   modelName?: string
   modelActive?: boolean
-  isVirtualDefault?: boolean
   state: MissionNodeState
   activeCount?: number
   badgeText?: string
@@ -45,7 +43,6 @@ export interface MissionNodeData {
   liveMessages?: string[]
   hitLabel?: string
   enabled?: boolean
-  isDefault?: boolean
   convType?: string
   flowId?: string
   dimmed: boolean
@@ -84,10 +81,6 @@ function distributeCenterY(count: number, totalH: number, itemSpan: number): num
   return Array.from({ length: count }, (_, i) => Math.round(start + i * itemSpan + itemSpan / 2))
 }
 
-interface ResolvedServiceNode extends TopologyService {
-  isVirtualDefault?: boolean
-}
-
 export function buildMissionGraph(
   topology: SystemTopology | undefined,
   flows: MissionFlow[],
@@ -100,17 +93,14 @@ export function buildMissionGraph(
   const models = topology?.models ?? []
   const memory = topology?.memory ?? { subjectCount: 0, memoryCount: 0, groupMemoryCount: 0 }
 
-  const botMap = new Map(bots.map(b => [b.id, b]))
   const modelMap = new Map(models.map(m => [m.id, m]))
   const defaultModel = models.find(m => m.isDefault) || models[0]
   const botRank = new Map(bots.map((b, i) => [b.id, i]))
 
-  // 第 2 列：严格 1:1，每个机器人对应唯一 1 个 AI 客服节点（未初始化时回退虚拟默认节点）
-  const realServiceByBot = new Map<string, ResolvedServiceNode>()
+  // 1:1 映射每个机器人的唯一专属 AI 客服配置，合并展示在机器人节点上
+  const serviceByBot = new Map<string, TopologyService>()
   for (const s of rawServices) {
-    if (!realServiceByBot.has(s.botId)) {
-      realServiceByBot.set(s.botId, { ...s, isVirtualDefault: false })
-    }
+    if (!serviceByBot.has(s.botId)) serviceByBot.set(s.botId, s)
   }
 
   const botKBSetMap = new Map<string, Set<string>>()
@@ -121,76 +111,36 @@ export function buildMissionGraph(
     botKBSetMap.set(botId, set)
   }
 
-  for (const s of realServiceByBot.values()) {
+  for (const s of serviceByBot.values()) {
     for (const kbId of s.knowledgeBaseIds || []) addBotKB(s.botId, kbId)
   }
-
-  const convCountByBot = new Map<string, number>()
   for (const c of conversations) {
     for (const kbId of c.knowledgeBaseIds || []) addBotKB(c.botId, kbId)
-    convCountByBot.set(c.botId, (convCountByBot.get(c.botId) || 0) + 1)
   }
 
-  const virtualDefaultIdForBot = (botId: string) => `default:${botId}`
-  const serviceByBot = new Map<string, ResolvedServiceNode>()
-  const displayServices: ResolvedServiceNode[] = []
-  for (const b of bots) {
-    const real = realServiceByBot.get(b.id)
-    const svc: ResolvedServiceNode = real
-      ? { ...real, conversationCount: real.conversationCount ?? (convCountByBot.get(b.id) || 0) }
-      : {
-          id: virtualDefaultIdForBot(b.id),
-          botId: b.id,
-          name: b.name || '默认接待客服',
-          chatProfileId: defaultModel?.id,
-          modelName: b.defaultModelName || defaultModel?.name || defaultModel?.model || '默认对话模型',
-          knowledgeBaseIds: [],
-          conversationCount: convCountByBot.get(b.id) || 0,
-          isVirtualDefault: true,
-        }
-    serviceByBot.set(b.id, svc)
-    displayServices.push(svc)
-  }
-
-  // 客服按机器人顺序排列
-  const sortedServices = [...displayServices].sort((a, b) => {
+  // 第 1 列：会话按所属机器人顺序聚类排列，减少 1→2 列连线交叉
+  const sortedConvs = [...conversations].sort((a, b) => {
     const ra = botRank.get(a.botId) ?? 999
     const rb = botRank.get(b.botId) ?? 999
     if (ra !== rb) return ra - rb
-    return a.name.localeCompare(b.name)
-  })
-  const serviceRank = new Map(sortedServices.map((s, i) => [s.id, i]))
-
-  const resolveConvServiceId = (c: SystemTopology['conversations'][number]): string => {
-    return serviceByBot.get(c.botId)?.id ?? virtualDefaultIdForBot(c.botId)
-  }
-
-  // 第 1 列：会话按所属客服聚类排列，减少 1→2 列交叉
-  const sortedConvs = [...conversations].sort((a, b) => {
-    const sa = serviceRank.get(resolveConvServiceId(a)) ?? 999
-    const sb = serviceRank.get(resolveConvServiceId(b)) ?? 999
-    if (sa !== sb) return sa - sb
     return (b.messages24h || 0) - (a.messages24h || 0)
   })
 
-  // 4 列紧凑均衡尺寸与安全竖向间距（彻底防重叠）
+  // 3 列均衡布局：群聊/私聊 -> 机器人（含专属 AI 客服与模型） -> 记忆中枢/知识库
   const rightCount = 1 + kbs.length
   const convSpan = 86
-  const serviceSpan = 120
-  const botSpan = 114
+  const botSpan = 122
   const rightSpan = 86
   const totalH = Math.max(
     sortedConvs.length * convSpan,
-    sortedServices.length * serviceSpan,
     bots.length * botSpan,
     rightCount * rightSpan,
     360,
   )
 
   const colConvX = 20
-  const colServiceX = 310
-  const colBotX = 620
-  const colRightX = 910
+  const colBotX = 350
+  const colRightX = 710
 
   const nodeMap = new Map<string, Node<MissionNodeData>>()
 
@@ -220,56 +170,35 @@ export function buildMissionGraph(
     })
   })
 
-  // 第 2 列：AI 客服（含模型标识）
-  const serviceYs = distributeCenterY(sortedServices.length, totalH, serviceSpan)
-  sortedServices.forEach((s, idx) => {
-    const id = `service:${s.id}`
-    const bot = botMap.get(s.botId)
-    const fallbackModel = (s.chatProfileId && (modelMap.get(s.chatProfileId)?.name || modelMap.get(s.chatProfileId)?.model))
-      || bot?.defaultModelName
-      || defaultModel?.name
-      || defaultModel?.model
-      || '默认模型'
-    const convCount = s.conversationCount ?? sortedConvs.filter(c => resolveConvServiceId(c) === s.id).length
-    nodeMap.set(id, {
-      id,
-      type: 'mission',
-      position: { x: colServiceX, y: serviceYs[idx] - 46 },
-      sourcePosition: Position.Right,
-      targetPosition: Position.Left,
-      data: {
-        kind: 'service',
-        rawId: s.id,
-        botId: s.botId,
-        title: s.name,
-        subtitle: `${convCount} 会话`,
-        modelName: s.modelName || fallbackModel,
-        modelActive: false,
-        isVirtualDefault: Boolean(s.isVirtualDefault),
-        state: 'idle',
-        dimmed: false,
-        focused: false,
-      },
-    })
-  })
-
-  // 第 3 列：机器人
+  // 第 2 列：机器人与专属 AI 客服（合一展示模型、会话与实时状态）
   const botYs = distributeCenterY(bots.length, totalH, botSpan)
   bots.forEach((b, idx) => {
     const id = `bot:${b.id}`
+    const svc = serviceByBot.get(b.id)
+    const modelName = svc?.modelName
+      || (svc?.chatProfileId && (modelMap.get(svc.chatProfileId)?.name || modelMap.get(svc.chatProfileId)?.model))
+      || b.defaultModelName
+      || defaultModel?.name
+      || defaultModel?.model
+      || '默认模型'
+    const serviceName = svc?.name && svc.name !== b.name ? svc.name : undefined
     nodeMap.set(id, {
       id,
       type: 'mission',
-      position: { x: colBotX, y: botYs[idx] - 42 },
+      position: { x: colBotX, y: botYs[idx] - 46 },
       sourcePosition: Position.Right,
       targetPosition: Position.Left,
       data: {
         kind: 'bot',
         rawId: b.id,
+        botId: b.id,
         title: b.name,
+        serviceName,
         subtitle: b.enabled
           ? `${b.conversationCount} 会话 · 24h ${b.messages24h}`
           : '已停用',
+        modelName,
+        modelActive: false,
         state: 'idle',
         enabled: b.enabled,
         dimmed: false,
@@ -278,7 +207,7 @@ export function buildMissionGraph(
     })
   })
 
-  // 第 4 列：记忆中枢 + 知识库
+  // 第 3 列：记忆中枢 + 知识库
   const rightYs = distributeCenterY(rightCount, totalH, rightSpan)
   nodeMap.set('memory:center', {
     id: 'memory:center',
@@ -315,7 +244,7 @@ export function buildMissionGraph(
     })
   })
 
-  // 4 列静态神经骨架连线：conv -> service -> bot -> (memory | kb)
+  // 3 列静态神经骨架连线：conv -> bot -> (memory | kb)
   const edgeMap = new Map<string, Edge<MissionEdgeData>>()
   const ensureEdge = (source: string, target: string, baseColor: string, sourceHandle?: string, targetHandle?: string) => {
     if (!nodeMap.has(source) || !nodeMap.has(target)) return null
@@ -335,11 +264,7 @@ export function buildMissionGraph(
   }
 
   for (const c of sortedConvs) {
-    const svcId = resolveConvServiceId(c)
-    ensureEdge(`conv:${c.id}`, `service:${svcId}`, '#38bdf8', 'right', 'left')
-  }
-  for (const s of sortedServices) {
-    ensureEdge(`service:${s.id}`, `bot:${s.botId}`, '#60a5fa', 'right', 'left')
+    ensureEdge(`conv:${c.id}`, `bot:${c.botId}`, '#38bdf8', 'right', 'left')
   }
   for (const b of bots) {
     ensureEdge(`bot:${b.id}`, 'memory:center', '#e879f9', 'right', 'left')
@@ -407,7 +332,7 @@ export function buildMissionGraph(
 
     let badgeText = data.badgeText
     if (opts.badge) {
-      badgeText = count > 1 && (data.kind === 'bot' || data.kind === 'service') ? `${count} 并发 · ${opts.badge}` : opts.badge
+      badgeText = count > 1 && data.kind === 'bot' ? `${count} 并发 · ${opts.badge}` : opts.badge
     } else if (count > 1 && (data.kind === 'memory' || data.kind === 'kb')) {
       badgeText = `${count} 并发`
     }
@@ -426,7 +351,7 @@ export function buildMissionGraph(
     }
   }
 
-  // 解析 flow 对应的 4 列节点
+  // 解析 flow 对应的 3 列节点
   for (const flow of flows) {
     const botNode = flow.botId && nodeMap.has(`bot:${flow.botId}`)
       ? nodeMap.get(`bot:${flow.botId}`)
@@ -436,17 +361,6 @@ export function buildMissionGraph(
     const convNode = flow.conversationId && nodeMap.has(`conv:${flow.conversationId}`)
       ? nodeMap.get(`conv:${flow.conversationId}`)
       : Array.from(nodeMap.values()).find(n => n.data?.kind === 'conv' && n.data.title === flow.conversationName)
-
-    const resolveServiceNode = (): Node<MissionNodeData> | undefined => {
-      const botSvc = serviceByBot.get(botNode.data!.rawId)
-      if (botSvc && nodeMap.has(`service:${botSvc.id}`)) {
-        return nodeMap.get(`service:${botSvc.id}`)
-      }
-      if (flow.serviceId && nodeMap.has(`service:${flow.serviceId}`)) {
-        return nodeMap.get(`service:${flow.serviceId}`)
-      }
-      return undefined
-    }
 
     const resolveKBIds = (): string[] => {
       const hitIds = (flow.hitKnowledgeBases || []).map(h => `kb:${h.id}`).filter(id => nodeMap.has(id))
@@ -460,26 +374,18 @@ export function buildMissionGraph(
       return []
     }
 
-    const serviceNode = resolveServiceNode()
     const kbNodeIds = resolveKBIds()
     const step = flow.stepKey
     const preview = `${flow.sender || '用户'}：${flow.question}`
+    const resolvedModelLabel = flow.modelName
+      || (flow.modelProfileId ? (modelMap.get(flow.modelProfileId)?.name || modelMap.get(flow.modelProfileId)?.model) : undefined)
 
     pushNodeActivity(botNode, flow.id, 'running', {
-      badge: flow.stepLabel || flow.stage,
+      badge: step === 'model' ? '推理生成' : (flow.stepLabel || flow.stage),
       message: preview,
+      modelActive: step === 'model',
+      modelName: resolvedModelLabel || botNode.data?.modelName,
     })
-
-    if (serviceNode) {
-      const resolvedModelLabel = flow.modelName
-        || (flow.modelProfileId ? (modelMap.get(flow.modelProfileId)?.name || modelMap.get(flow.modelProfileId)?.model) : undefined)
-      pushNodeActivity(serviceNode, flow.id, 'running', {
-        badge: step === 'model' ? '推理生成' : (flow.stepLabel || flow.stage),
-        message: preview,
-        modelActive: step === 'model',
-        modelName: serviceNode.data?.modelName || resolvedModelLabel,
-      })
-    }
 
     if (convNode) {
       const convState: MissionNodeState =
@@ -488,26 +394,20 @@ export function buildMissionGraph(
     }
 
     if (step === 'intake' || step === 'decision') {
-      if (convNode && serviceNode) {
-        markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'active', color: '#38bdf8', label: flow.stepLabel || '接单检查' })
-      }
-      if (serviceNode) {
-        markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'active', color: '#60a5fa', label: '接入路由' })
+      if (convNode) {
+        markEdge(convNode.id, botNode.id, flow.id, { mode: 'active', color: '#38bdf8', label: flow.stepLabel || '接单检查' })
       }
     } else if (step === 'context') {
-      if (convNode && serviceNode) markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
-      if (serviceNode) {
-        markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'active', color: '#38bdf8', label: '上下文构建' })
+      if (convNode) {
+        markEdge(convNode.id, botNode.id, flow.id, { mode: 'active', color: '#60a5fa', label: '上下文构建' })
       }
     } else if (step === 'emotion' || step === 'memory') {
-      if (convNode && serviceNode) markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
-      if (serviceNode) markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'passed', color: '#60a5fa' })
+      if (convNode) markEdge(convNode.id, botNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
       markEdge(botNode.id, 'memory:center', flow.id, { mode: 'active', color: '#e879f9', label: flow.stepLabel || '记忆召回' })
       const memNode = nodeMap.get('memory:center')
       if (memNode) pushNodeActivity(memNode, flow.id, 'running', { badge: flow.stepLabel })
     } else if (step === 'knowledge') {
-      if (convNode && serviceNode) markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
-      if (serviceNode) markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'passed', color: '#60a5fa' })
+      if (convNode) markEdge(convNode.id, botNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
       markEdge(botNode.id, 'memory:center', flow.id, { mode: 'passed', color: '#e879f9' })
       for (const kbId of kbNodeIds) {
         const hit = flow.hitKnowledgeBases?.find(h => `kb:${h.id}` === kbId)
@@ -517,17 +417,13 @@ export function buildMissionGraph(
         if (kbNode) pushNodeActivity(kbNode, flow.id, 'running', { hitHits: hit?.hits })
       }
     } else if (step === 'model') {
-      if (convNode && serviceNode) markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
+      if (convNode) markEdge(convNode.id, botNode.id, flow.id, { mode: 'passed', color: '#38bdf8' })
       markEdge(botNode.id, 'memory:center', flow.id, { mode: 'passed', color: '#e879f9' })
       for (const kbId of kbNodeIds) {
         const hit = flow.hitKnowledgeBases?.find(h => `kb:${h.id}` === kbId)
         markEdge(botNode.id, kbId, flow.id, { mode: 'passed', color: '#34d399' })
         const kbNode = nodeMap.get(kbId)
         if (kbNode) pushNodeActivity(kbNode, flow.id, 'done', { hitHits: hit?.hits })
-      }
-      if (serviceNode) {
-        const mLabel = flow.modelName || serviceNode.data?.modelName || flow.stepSub || '推理生成'
-        markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'active', color: '#818cf8', label: mLabel })
       }
     } else if (step === 'delivery') {
       markEdge(botNode.id, 'memory:center', flow.id, { mode: 'passed', color: '#e879f9' })
@@ -537,16 +433,13 @@ export function buildMissionGraph(
         const kbNode = nodeMap.get(kbId)
         if (kbNode) pushNodeActivity(kbNode, flow.id, 'done', { hitHits: hit?.hits })
       }
-      if (serviceNode) {
-        markEdge(serviceNode.id, botNode.id, flow.id, { mode: 'active', color: '#fbbf24', reverse: true, label: '整理回复' })
-      }
-      if (convNode && serviceNode) {
-        markEdge(convNode.id, serviceNode.id, flow.id, { mode: 'active', color: '#22d3ee', reverse: true, label: '回传投递' })
+      if (convNode) {
+        markEdge(convNode.id, botNode.id, flow.id, { mode: 'active', color: '#22d3ee', reverse: true, label: '回传投递' })
       }
     }
   }
 
-  // 多跳聚焦高亮（向左追溯至来源群聊，向右追溯至机器人/记忆/知识库）
+  // 多跳聚焦高亮（向左追溯至来源群聊，向右追溯至记忆/知识库）
   const edges = Array.from(edgeMap.values())
   if (focusNodeId && nodeMap.has(focusNodeId)) {
     const relatedNodes = new Set<string>([focusNodeId])

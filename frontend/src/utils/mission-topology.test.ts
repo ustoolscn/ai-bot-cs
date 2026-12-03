@@ -8,11 +8,11 @@ const sampleTopo: SystemTopology = {
     { id: 'b2', name: '知识助手', enabled: true, status: 'online', defaultModelName: 'DeepSeek V3', conversationCount: 1, messages24h: 60, activeCount: 0 },
   ],
   services: [
-    { id: 's1', botId: 'b1', name: '客服小Q', chatProfileId: 'm1', modelName: 'Qwen Plus', knowledgeBaseIds: ['k1'], conversationCount: 2 },
+    { id: 's1', botId: 'b1', name: 'VIP 专属顾问', chatProfileId: 'm1', modelName: 'Qwen Plus', knowledgeBaseIds: ['k1'], conversationCount: 2 },
   ],
   conversations: [
-    { id: 'c2', botId: 'b1', serviceId: 's1', name: '售后群', type: 'group', enabled: true, triggerMode: 'smart', knowledgeBaseIds: ['k1'], chatProfileId: 'm1', messages24h: 60 },
-    { id: 'c1', botId: 'b1', serviceId: 's1', name: '产品交流群', type: 'group', enabled: true, triggerMode: 'smart', knowledgeBaseIds: ['k1'], chatProfileId: 'm1', messages24h: 120 },
+    { id: 'c2', botId: 'b1', name: '售后群', type: 'group', enabled: true, triggerMode: 'smart', knowledgeBaseIds: ['k1'], chatProfileId: 'm1', messages24h: 60 },
+    { id: 'c1', botId: 'b1', name: '产品交流群', type: 'group', enabled: true, triggerMode: 'smart', knowledgeBaseIds: ['k1'], chatProfileId: 'm1', messages24h: 120 },
     { id: 'c3', botId: 'b2', name: '内部测试群', type: 'group', enabled: true, triggerMode: 'smart', knowledgeBaseIds: ['k2'], chatProfileId: 'm1', messages24h: 10 },
   ],
   knowledgeBases: [
@@ -32,29 +32,29 @@ describe('mission-topology', () => {
     expect(graph.edges).toEqual([])
   })
 
-  it('builds 4 columns with strict 1:1 bot-to-service mapping', () => {
+  it('builds 3 unified columns: conv -> bot(with service & model) -> memory & kb', () => {
     const graph = buildMissionGraph(sampleTopo, [])
     const conv1 = graph.nodes.find(n => n.id === 'conv:c1')
     const conv2 = graph.nodes.find(n => n.id === 'conv:c2')
-    const svc = graph.nodes.find(n => n.id === 'service:s1')
-    const bot = graph.nodes.find(n => n.id === 'bot:b1')
-    const kb = graph.nodes.find(n => n.id === 'kb:k1')
-    const virtualSvc = graph.nodes.find(n => n.id === 'service:default:b2')
+    const bot1 = graph.nodes.find(n => n.id === 'bot:b1')
+    const bot2 = graph.nodes.find(n => n.id === 'bot:b2')
+    const kb1 = graph.nodes.find(n => n.id === 'kb:k1')
 
-    expect(conv1?.position.x).toBeLessThan(svc!.position.x)
-    expect(conv2?.position.x).toBeLessThan(svc!.position.x)
-    expect(svc?.position.x).toBeLessThan(bot!.position.x)
-    expect(bot?.position.x).toBeLessThan(kb!.position.x)
-    expect(svc?.data?.modelName).toBe('Qwen Plus')
-    expect(bot?.data?.subtitle).toBe('2 会话 · 24h 120')
-    expect(virtualSvc?.data?.isVirtualDefault).toBe(true)
-    expect(virtualSvc?.data?.modelName).toBe('DeepSeek V3')
+    expect(conv1?.position.x).toBeLessThan(bot1!.position.x)
+    expect(conv2?.position.x).toBeLessThan(bot1!.position.x)
+    expect(bot1?.position.x).toBeLessThan(kb1!.position.x)
 
-    expect(graph.nodes.filter(n => n.data?.kind === 'service')).toHaveLength(2)
-    expect(graph.edges.some(e => e.id === 'conv:c1->service:s1')).toBe(true)
-    expect(graph.edges.some(e => e.id === 'conv:c2->service:s1')).toBe(true)
-    expect(graph.edges.some(e => e.id === 'service:s1->bot:b1')).toBe(true)
+    // 不再有独立的 service 节点列，客服人设与模型直接整合在 bot 节点内
+    expect(graph.nodes.some(n => n.id.startsWith('service:'))).toBe(false)
+    expect(bot1?.data?.modelName).toBe('Qwen Plus')
+    expect(bot1?.data?.serviceName).toBe('VIP 专属顾问')
+    expect(bot1?.data?.subtitle).toBe('2 会话 · 24h 120')
+    expect(bot2?.data?.modelName).toBe('DeepSeek V3')
+
+    expect(graph.edges.some(e => e.id === 'conv:c1->bot:b1')).toBe(true)
+    expect(graph.edges.some(e => e.id === 'conv:c2->bot:b1')).toBe(true)
     expect(graph.edges.some(e => e.id === 'bot:b1->kb:k1')).toBe(true)
+    expect(graph.edges.some(e => e.id === 'bot:b1->memory:center')).toBe(true)
   })
 
   it('activates exact knowledge base beam when searching KB', () => {
@@ -62,8 +62,6 @@ describe('mission-topology', () => {
       id: 'msg-1',
       botId: 'b1',
       botName: '客服小Q',
-      serviceId: 's1',
-      serviceName: '客服小Q',
       conversationId: 'c1',
       conversationName: '产品交流群',
       sender: '林晓',
@@ -82,18 +80,16 @@ describe('mission-topology', () => {
     expect(kb1Edge?.data?.label).toBe('命中 3 段')
     expect(kb2Edge?.data?.mode).toBe('idle')
 
-    expect(graph.nodes.find(n => n.id === 'service:s1')?.data?.state).toBe('running')
     expect(graph.nodes.find(n => n.id === 'bot:b1')?.data?.state).toBe('running')
     expect(graph.nodes.find(n => n.id === 'kb:k1')?.data?.hitLabel).toBe('命中 3 段')
   })
 
-  it('merges concurrent multi-conversation flows on the same bot and its single service', () => {
+  it('merges concurrent multi-conversation flows and highlights model badge on bot node', () => {
     const graph = buildMissionGraph(sampleTopo, [
       {
         id: 'msg-1',
         botId: 'b1',
         botName: '客服小Q',
-        serviceId: 's1',
         conversationId: 'c1',
         conversationName: '产品交流群',
         sender: '林晓',
@@ -109,7 +105,6 @@ describe('mission-topology', () => {
         id: 'msg-2',
         botId: 'b1',
         botName: '客服小Q',
-        serviceId: 's1',
         conversationId: 'c2',
         conversationName: '售后群',
         sender: '阿杰',
@@ -129,12 +124,8 @@ describe('mission-topology', () => {
     expect(bot1?.data?.activeCount).toBe(2)
     expect(bot1?.data?.liveMessages).toHaveLength(2)
     expect(bot1?.data?.badgeText).toContain('2 并发')
-
-    const svc1 = graph.nodes.find(n => n.id === 'service:s1')
-    expect(svc1?.data?.activeCount).toBe(2)
-    expect(svc1?.data?.modelActive).toBe(true)
-    expect(svc1?.data?.modelName).toBe('Qwen Plus')
-    expect(graph.edges.find(e => e.id === 'service:s1->bot:b1')?.data?.mode).toBe('active')
+    expect(bot1?.data?.modelActive).toBe(true)
+    expect(bot1?.data?.modelName).toBe('Qwen Plus')
 
     // msg-1 正在检索 k1，msg-2 已进入模型生成（把 k1 标为 done），并发优先级应保留 k1 为 running 且累计 5 段命中
     const kb1 = graph.nodes.find(n => n.id === 'kb:k1')
@@ -142,11 +133,10 @@ describe('mission-topology', () => {
     expect(kb1?.data?.hitLabel).toBe('命中 5 段')
   })
 
-  it('activates reverse delivery beams through service and conversation when replying', () => {
+  it('activates reverse delivery beam directly from bot to conversation when replying', () => {
     const graph = buildMissionGraph(sampleTopo, [{
       id: 'msg-1',
       botId: 'b1',
-      serviceId: 's1',
       conversationId: 'c1',
       sender: '林晓',
       question: '怎么退款',
@@ -157,20 +147,17 @@ describe('mission-topology', () => {
       modelProfileId: 'm1',
     }])
 
-    expect(graph.edges.find(e => e.id === 'service:s1->bot:b1')?.data?.reverse).toBe(true)
-    expect(graph.edges.find(e => e.id === 'conv:c1->service:s1')?.data?.reverse).toBe(true)
+    expect(graph.edges.find(e => e.id === 'conv:c1->bot:b1')?.data?.reverse).toBe(true)
     expect(graph.nodes.find(n => n.id === 'kb:k1')?.data?.state).toBe('done')
   })
 
-  it('traces multi-hop connected branch across all 4 columns when focusing a bot', () => {
+  it('traces connected branch across all 3 columns when focusing a bot', () => {
     const graph = buildMissionGraph(sampleTopo, [], 'bot:b1')
     expect(graph.nodes.find(n => n.id === 'bot:b1')?.data?.dimmed).toBe(false)
-    expect(graph.nodes.find(n => n.id === 'service:s1')?.data?.dimmed).toBe(false)
     expect(graph.nodes.find(n => n.id === 'conv:c1')?.data?.dimmed).toBe(false)
     expect(graph.nodes.find(n => n.id === 'conv:c2')?.data?.dimmed).toBe(false)
     expect(graph.nodes.find(n => n.id === 'kb:k1')?.data?.dimmed).toBe(false)
     expect(graph.nodes.find(n => n.id === 'bot:b2')?.data?.dimmed).toBe(true)
-    expect(graph.nodes.find(n => n.id === 'service:default:b2')?.data?.dimmed).toBe(true)
     expect(graph.nodes.find(n => n.id === 'conv:c3')?.data?.dimmed).toBe(true)
     expect(graph.nodes.find(n => n.id === 'kb:k2')?.data?.dimmed).toBe(true)
   })

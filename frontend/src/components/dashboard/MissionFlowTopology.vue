@@ -4,12 +4,14 @@
     <div class="topo-toolbar">
       <div class="topo-legend">
         <span class="leg-item"><i class="dot conv" />群聊 / 私聊</span>
-        <span class="leg-item"><i class="dot svc" />AI 客服（含模型）</span>
-        <span class="leg-item"><i class="dot bot" />机器人</span>
+        <span class="leg-item"><i class="dot bot" />机器人 · AI 客服</span>
         <span class="leg-item"><i class="dot mem" />记忆中枢</span>
         <span class="leg-item"><i class="dot kb" />知识库</span>
       </div>
       <div class="topo-ops">
+        <button v-if="focusedBotId" type="button" class="topo-btn" @click="emit('navigate', `/bots/${focusedBotId}/service`)">
+          配置客服
+        </button>
         <button v-if="focusNodeId" type="button" class="topo-btn" @click="emit('focus', null)">
           取消聚焦
         </button>
@@ -37,6 +39,7 @@
       :min-zoom="0.45"
       :max-zoom="1.65"
       @node-click="onNodeClick"
+      @node-double-click="onNodeDoubleClick"
       @pane-click="emit('focus', null)"
       @init="onInit"
     >
@@ -91,6 +94,7 @@ const wrapRef = ref<HTMLElement | null>(null)
 const { fitView, onNodesInitialized } = useVueFlow()
 
 const graph = computed(() => buildMissionGraph(props.topology, props.flows, props.focusNodeId))
+const focusedBotId = computed(() => (props.focusNodeId?.startsWith('bot:') ? props.focusNodeId.slice(4) : null))
 
 let fitTimer: ReturnType<typeof setTimeout> | null = null
 let fitRaf = 0
@@ -177,16 +181,19 @@ function onNodeClick(evt: NodeMouseEvent) {
   }
   if (data.kind === 'bot') {
     emit('focus', props.focusNodeId === node.id ? null : node.id)
-  } else if (data.kind === 'service') {
-    if (data.botId) {
-      emit('navigate', `/bots/${data.botId}/service`)
-    }
   } else if (data.kind === 'memory') {
     emit('navigate', '/memories')
   } else if (data.kind === 'kb') {
     emit('navigate', '/knowledge', { kb: data.rawId })
   } else if (data.kind === 'conv') {
     emit('navigate', '/conversations', { id: data.rawId })
+  }
+}
+
+function onNodeDoubleClick(evt: NodeMouseEvent) {
+  const data = evt.node.data as MissionNodeData | undefined
+  if (data?.kind === 'bot' && data.rawId) {
+    emit('navigate', `/bots/${data.rawId}/service`)
   }
 }
 
@@ -242,7 +249,6 @@ defineExpose({ fitView: fitNow })
   border-radius: 50%;
 }
 .dot.conv { background: #38bdf8; }
-.dot.svc { background: #818cf8; }
 .dot.bot { background: #34d399; }
 .dot.mem { background: #e879f9; }
 .dot.kb { background: #34d399; box-shadow: 0 0 6px #34d399; }
