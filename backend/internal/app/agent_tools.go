@@ -107,7 +107,6 @@ var builtinTools = []builtinTool{
 		"granularity": map[string]any{"type": "string", "enum": []string{"hour", "day"}, "description": "hour 为最近24小时（默认），day 为最近90天"},
 		"recent":      map[string]any{"type": "integer", "minimum": 1, "maximum": 24, "description": "附带最近几个小时或天的逐段统计，可选"},
 	}, "scope")}, needsLive: true},
-	{spec: domain.ToolSpec{Name: "get_group_status", Description: "查询网站分组列表（倍率）和各分组/服务的实时可用状态，按客服设置自动附上状态图。", Parameters: objSchema(map[string]any{"group": strProp("分组或服务名称，可选；为空返回全部")})}, needsLive: true},
 	{spec: domain.ToolSpec{Name: "get_announcements", Description: "获取网站最新公告和通知全文。", Parameters: objSchema(map[string]any{"limit": map[string]any{"type": "integer", "description": "返回条数，默认 3"}})}, needsLive: true},
 	{spec: domain.ToolSpec{Name: "remember_user_fact", Description: "记住关于当前用户的一条长期有用的信息（如常用分组、偏好、共同经历、老梗、个人关系）。不要记录密钥、密码等敏感信息。", Parameters: objSchema(map[string]any{"content": strProp("一句话描述的事实或经历"), "kind": map[string]any{"type": "string", "enum": []string{"fact", "preference", "issue", "episode", "inside_joke", "social"}}}, "content")}},
 	{spec: domain.ToolSpec{Name: "handoff_to_human", Description: "把当前用户转给人工客服处理。用户要求人工、涉及退款/到账/封号等需人工核实、或你无法解决时使用。", Parameters: objSchema(map[string]any{"reason": strProp("转人工原因，一句话")}, "reason")}},
@@ -384,24 +383,6 @@ func (a *App) executeTool(ctx context.Context, rt *turnRuntime, call domain.Tool
 		result["queriedAt"] = status.FetchedAt
 		result["possiblyStale"] = time.Since(time.Unix(w.GeneratedAt, 0)) >= 24*time.Hour
 		return jsonString(result), nil
-	case "get_group_status":
-		status, err := a.turnStatus(ctx, rt)
-		if err != nil || status.Errors["uptime"] != "" {
-			if groups := rt.snapshot.GroupList(); len(groups) > 0 {
-				return jsonString(map[string]any{"groups": groups, "groupsDataTime": rt.snapshot.FetchedAt, "message": "实时分组监控暂不可用", "statusImageAttached": rt.statusImage != nil}), nil
-			}
-			return unavailableStatus(rt, "实时分组监控暂不可用")
-		}
-		g := strings.ToLower(str("group"))
-		var monitors []map[string]any
-		for _, m := range status.Monitors {
-			if g != "" && !strings.Contains(strings.ToLower(m.Name+" "+m.Category+" "+m.Group), g) {
-				continue
-			}
-			monitors = append(monitors, map[string]any{"category": m.Category, "name": m.Name, "status": newapi.MonitorStatusText(m.Status), "uptime": m.Uptime})
-		}
-		rt.statusMetricsUsed = len(monitors) > 0 || rt.statusMetricsUsed
-		return jsonString(map[string]any{"groups": rt.snapshot.GroupList(), "status": monitors, "dataTime": status.FetchedAt, "groupsDataTime": rt.snapshot.FetchedAt, "possiblyStale": false}), nil
 	case "get_announcements":
 		if !rt.snapshotOK {
 			return "", fmt.Errorf("网站数据暂不可用")
@@ -543,7 +524,7 @@ func unavailableStatus(rt *turnRuntime, reason string) (string, error) {
 }
 
 func isStatusTool(name string) bool {
-	return name == "get_service_status" || name == "get_group_status"
+	return name == "get_service_status"
 }
 
 func statusPageTool(rt *turnRuntime, name string) bool {

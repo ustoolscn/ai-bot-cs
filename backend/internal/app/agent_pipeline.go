@@ -303,7 +303,7 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 	if businessActive && rt.snapshotOK && s.LiveData.InjectSnapshot {
 		live = rt.snapshot.PromptSummary(rt.snapshotStale)
 	}
-	if businessActive && !rt.dryRun && s.ToolsEnabled && explicitStatusQuestion(rt.question) && (toolSelected(rt, "get_service_status") || toolSelected(rt, "get_group_status")) {
+	if businessActive && !rt.dryRun && s.ToolsEnabled && explicitStatusQuestion(rt.question) && toolSelected(rt, "get_service_status") {
 		if s.LiveData.Enabled {
 			status, err := a.turnStatus(ctx, rt)
 			if err == nil && status.ServiceStatus["hour"] != nil && toolSelected(rt, "get_service_status") {

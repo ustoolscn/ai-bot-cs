@@ -309,22 +309,6 @@ func ParsePricing(body []byte) ([]ModelPrice, map[string]float64, map[string]str
 	return d.Data, d.GroupRatio, d.UsableGroup, nil
 }
 
-// MonitorStatusText describes an uptime status code.
-func MonitorStatusText(status int) string {
-	switch status {
-	case 1:
-		return "正常"
-	case 0:
-		return "异常"
-	case 2:
-		return "检测中"
-	case 3:
-		return "维护中"
-	default:
-		return "未知"
-	}
-}
-
 // PromptSummary is the short live-data block injected into every prompt.
 func (s Snapshot) PromptSummary(stale bool) string {
 	var b strings.Builder
@@ -348,7 +332,7 @@ func (s Snapshot) PromptSummary(stale bool) string {
 		b.WriteString("站点通知：" + oneLine(s.Notice, 200) + "\n")
 	}
 	if !s.FetchedAt.IsZero() {
-		b.WriteString("分组监控请调用 get_group_status；成功率、请求数和首个 Token 延迟请调用 get_service_status，以本次查询为准。\n")
+		b.WriteString("服务和分组的成功率、请求数与首个 Token 延迟请调用 get_service_status，以本次查询为准。\n")
 	}
 	if len(s.Models) > 0 {
 		b.WriteString("模型价格请调用 get_model_price 查询，不要凭记忆回答。")

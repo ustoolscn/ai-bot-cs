@@ -92,7 +92,7 @@ func TestGroupStatusCooldown(t *testing.T) {
 	exec("UPDATE outbox_tasks SET status='sent',updated_at=now()-interval '4 minutes' WHERE message_id=$1")
 	recent(cid, true)
 	rt := turnRuntime{settings: agent.DefaultSettings(), recentStatus: true}
-	for _, name := range []string{"get_service_status", "get_group_status"} {
+	for _, name := range []string{"get_service_status"} {
 		if toolSelected(&rt, name) {
 			t.Fatal("offered blocked tool", name)
 		}

@@ -43,18 +43,20 @@ func TestStatusToolsAndCardShareOnlyThisTurnsReading(t *testing.T) {
 		count.Store(n)
 		rt := turnRuntime{settings: s, snapshot: old, snapshotOK: i != 0}
 		answer, err := a.executeTool(ctx, &rt, domain.ToolCall{Name: "get_service_status", Arguments: `{"scope":"overall"}`}, nil)
-		groups, groupErr := a.executeTool(ctx, &rt, domain.ToolCall{Name: "get_group_status"}, nil)
+		if _, removedErr := a.executeTool(ctx, &rt, domain.ToolCall{Name: "get_group_status"}, nil); removedErr == nil {
+			t.Fatal("removed tool get_group_status still succeeded")
+		}
 		if calls.Load() != int32(3*(i+1)) {
 			t.Fatalf("unexpected upstream calls: %d", calls.Load())
 		}
 		if n == 0 {
-			if err == nil || groupErr == nil || rt.liveStatus.ServiceStatus["hour"] != nil || len(rt.liveStatus.Monitors) != 0 {
-				t.Fatal("failed request used old statistics", answer, groups)
+			if err == nil || rt.liveStatus.ServiceStatus["hour"] != nil || len(rt.liveStatus.Monitors) != 0 {
+				t.Fatal("failed request used old statistics", answer)
 			}
 			break
 		}
-		if err != nil || groupErr != nil || !strings.Contains(answer, fmt.Sprintf(`"request_count":%d`, n)) || !strings.Contains(groups, fmt.Sprintf("monitor-%d", n)) {
-			t.Fatal(answer, err, groups, groupErr)
+		if err != nil || !strings.Contains(answer, fmt.Sprintf(`"request_count":%d`, n)) {
+			t.Fatal(answer, err)
 		}
 		card := statuscard.FromSnapshot(*rt.liveStatus, "", "")
 		if card.Overall.Requests == nil || *card.Overall.Requests != int64(n) || len(card.Monitors) != 1 || card.Monitors[0].Name != fmt.Sprintf("monitor-%d", n) {

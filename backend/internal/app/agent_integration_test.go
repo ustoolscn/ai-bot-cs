@@ -306,7 +306,7 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "无效等待", "settings": map[string]int{"replyQuietSeconds": 9, "replyMaxWaitSeconds": 4}}, http.StatusBadRequest)
 	requestJSON(t, client, http.MethodPut, serviceURL, map[string]any{"name": "接入小助手", "instructions": "解答接入流程问题", "settings": map[string]any{"replyQuietSeconds": 1, "replyMaxWaitSeconds": 4, "stylePrompt": "初始表达习惯"}, "chatProfileId": serviceProfileID, "decisionProfileId": chatID, "simpleProfileId": chatID}, http.StatusOK)
 	liveJSON := requestJSON(t, client, http.MethodPost, serviceURL+"/live-data/refresh", nil, http.StatusOK)
-	if !bytes.Contains(liveJSON, []byte(`"modelCount":1`)) || !bytes.Contains(liveJSON, []byte("get_group_status")) {
+	if !bytes.Contains(liveJSON, []byte(`"modelCount":1`)) || !bytes.Contains(liveJSON, []byte("get_service_status")) {
 		t.Fatalf("live data: %s", liveJSON)
 	}
 	var entries int

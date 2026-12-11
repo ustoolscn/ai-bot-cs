@@ -67,7 +67,7 @@ func TestStatusImageSelection(t *testing.T) {
 		if err := rt.settings.Validate(); err != nil {
 			t.Fatal(err)
 		}
-		if statusPageTool(&rt, "get_group_status") != (style != "page" && style != "off") {
+		if statusPageTool(&rt, "get_service_status") != (style != "page" && style != "off") {
 			t.Fatalf("incorrect image selection: %s", style)
 		}
 	}
