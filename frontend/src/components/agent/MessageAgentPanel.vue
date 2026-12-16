@@ -92,7 +92,7 @@
     <section class="ap-section">
       <h3>人工回复</h3>
       <div class="ap-form" @paste="replyPicker?.fromClipboard($event)">
-        <el-input v-model="replyText" type="textarea" :rows="2" placeholder="以机器人身份补充回复（群聊 5 分钟、私聊 60 分钟内有效）" />
+        <el-input v-model="replyText" type="textarea" :rows="2" placeholder="以机器人身份补充回复（群聊和私聊均可在 60 分钟内被动回复）" />
         <MaterialPicker ref="replyPicker" v-model="replyMaterials" hint="随回复按顺序发出的截图或录屏，可直接粘贴截图" />
         <div class="ap-actions"><el-checkbox v-model="learn" :disabled="!replyText.trim()">同时提交为候选知识</el-checkbox><el-button type="primary" plain :disabled="!replyText.trim() && !replyMaterials.length" :loading="replying" @click="sendReply">{{ replyMaterials.length ? `发送回复和 ${replyMaterials.length} 个素材` : '发送回复' }}</el-button></div>
       </div>

@@ -70,17 +70,20 @@ func TestHumanReplyDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, kind          string
-		age                 time.Duration
-		exhausted, rejected bool
+		name, kind  string
+		age         time.Duration
+		previousSeq int
+		rejected    bool
 	}{
-		{"passive group", "group", time.Minute, false, false},
-		{"group after six minutes", "group", 6 * time.Minute, false, false},
-		{"expired private", "private", 61 * time.Minute, false, false},
-		{"passive private", "private", 30 * time.Minute, false, false},
-		{"ordered private", "private", time.Minute, false, false},
-		{"exhausted", "group", time.Minute, true, false},
-		{"active rejected", "group", time.Hour, false, true},
+		{"passive group", "group", time.Minute, 0, false},
+		{"group after six minutes", "group", 6 * time.Minute, 0, false},
+		{"expired private", "private", 61 * time.Minute, 0, false},
+		{"passive private", "private", 30 * time.Minute, 0, false},
+		{"ordered private", "private", time.Minute, 0, false},
+		{"exhausted", "group", time.Minute, 5, false},
+		{"active rejected", "group", time.Hour, 0, true},
+		{"follow-up text", "group", time.Minute, 2, false},
+		{"follow-up image", "group", time.Minute, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bodies = nil
@@ -92,12 +95,12 @@ func TestHumanReplyDelivery(t *testing.T) {
 			if err := pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,platform_message_id,content,event_at) VALUES('qq',$1,$2,'inbound',$3,'question',$4) RETURNING id::text`, botID, convID, tc.name, time.Now().Add(-tc.age)).Scan(&inboundID); err != nil {
 				t.Fatal(err)
 			}
-			if tc.exhausted {
+			if tc.previousSeq > 0 {
 				var previousID string
 				if err := pool.QueryRow(ctx, `INSERT INTO messages(channel,bot_id,conversation_id,direction,reply_to_message_id,content) VALUES('qq',$1,$2,'outbound',$3,'previous') RETURNING id::text`, botID, convID, tc.name).Scan(&previousID); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pool.Exec(ctx, `INSERT INTO outbox_tasks(message_id,msg_seq,status) VALUES($1,5,'sent')`, previousID); err != nil {
+				if _, err := pool.Exec(ctx, `INSERT INTO outbox_tasks(message_id,msg_seq,status) VALUES($1,$2,'sent')`, previousID, tc.previousSeq); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -114,7 +117,8 @@ func TestHumanReplyDelivery(t *testing.T) {
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest("POST", "/reply", bytes.NewBufferString(`{"text":"人工回复"}`))
 			c.Request.Header.Set("Content-Type", "application/json")
-			if tc.name == "passive group" || tc.name == "expired private" {
+			image := tc.name == "passive group" || tc.name == "expired private" || tc.name == "follow-up image"
+			if image {
 				c.Request = mediaRequest(t, "/reply", map[string]string{"text": "人工回复"}, "files", demoPNG(t))
 			}
 			ordered := tc.name == "ordered private"
@@ -150,7 +154,7 @@ func TestHumanReplyDelivery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			active := tc.exhausted || tc.age >= time.Hour
+			active := tc.previousSeq >= 5 || tc.age >= time.Hour
 			if len(bodies) != attempts {
 				t.Fatalf("calls=%d want=%d", len(bodies), attempts)
 			}
@@ -168,7 +172,7 @@ func TestHumanReplyDelivery(t *testing.T) {
 					}
 					continue
 				}
-				if tc.name == "passive group" || tc.name == "expired private" {
+				if image {
 					if body["msg_type"] != float64(7) || !strings.Contains(fmt.Sprint(body["content"]), "人工回复") {
 						t.Fatal(body)
 					}
@@ -178,7 +182,7 @@ func TestHumanReplyDelivery(t *testing.T) {
 				if active && (hasID || hasSeq) {
 					t.Fatalf("active contains passive fields: %#v", body)
 				}
-				if !active && (body["msg_id"] != tc.name || body["msg_seq"] != float64(2)) {
+				if !active && (body["msg_id"] != tc.name || body["msg_seq"] != float64(tc.previousSeq+1)) {
 					t.Fatalf("unexpected passive: %#v", body)
 				}
 			}

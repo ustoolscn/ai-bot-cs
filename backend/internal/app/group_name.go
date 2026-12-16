@@ -9,6 +9,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Replace the owner pair together. Owner UnionID can disappear on transfer.
+const mergedGroupInfo = `(qq_group_info - 'owner_openid' - 'owner_union_openid') || `
+
+// Prefer the most recent QQ source on owner transfer. Neither path changes
+// is_staff, which is a separate, manual decision about knowledge learning.
+const profileOwnerSQL = `(CASE WHEN c.roster_synced_at IS NULL OR c.qq_group_info_checked_at>=c.roster_synced_at
+	THEN NULLIF(c.qq_group_info->>'owner_openid','') END)`
+
+const qqMemberRoleSQL = `(CASE
+	WHEN cm.platform_user_id=c.qq_bot_state#>>'{state,memberOpenId}' THEN COALESCE(c.qq_bot_state#>>'{state,memberRole}',cm.qq_role)
+	WHEN cm.platform_user_id=` + profileOwnerSQL + ` THEN 'owner'
+	WHEN cm.qq_role='owner' AND ` + profileOwnerSQL + ` IS NOT NULL THEN 'member'
+	ELSE cm.qq_role END)`
+
 func (a *App) syncGroupName(c *gin.Context) {
 	ctx := c.Request.Context()
 	id := c.Param("id")
@@ -36,7 +50,7 @@ func (a *App) syncGroupName(c *gin.Context) {
 		fail(c, 502, "qq_group_info_failed", err.Error())
 		return
 	}
-	result, err := a.db.Exec(ctx, `UPDATE conversations SET name=$2,qq_group_info=qq_group_info||$4::jsonb,qq_group_info_checked_at=now() WHERE id=$1 AND name=$3`, id, info.Name, previousName, info)
+	result, err := a.db.Exec(ctx, `UPDATE conversations SET name=$2,qq_group_info=`+mergedGroupInfo+`$4::jsonb,qq_group_info_checked_at=now() WHERE id=$1 AND name=$3`, id, info.Name, previousName, info)
 	if err != nil {
 		fail(c, 500, "database_error", "保存群名失败")
 		return
@@ -50,7 +64,7 @@ func (a *App) syncGroupName(c *gin.Context) {
 
 const missingGroupName = `(c.name='' OR c.name=c.platform_id OR c.name LIKE 'QQ 群聊 · %')`
 
-const needsGroupInfo = `(c.qq_group_info_checked_at IS NULL OR c.qq_group_info_checked_at < now()-interval '1 day') AND (` + missingGroupName + ` OR coalesce(c.qq_group_info->>'group_avatar','')='')`
+const needsGroupInfo = `(c.qq_group_info_checked_at IS NULL OR c.qq_group_info_checked_at < now()-interval '1 day') AND (` + missingGroupName + ` OR coalesce(c.qq_group_info->>'group_avatar','')='' OR coalesce(c.qq_group_info->>'owner_openid','')='')`
 
 func (a *App) refreshMissingGroupInfo(ctx context.Context, id string) error {
 	var group, appID, encrypted string
@@ -73,6 +87,6 @@ func (a *App) refreshMissingGroupInfo(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec(ctx, `UPDATE conversations c SET name=CASE WHEN `+missingGroupName+` THEN $2 ELSE c.name END,qq_group_info=qq_group_info||$3::jsonb,qq_group_info_checked_at=now() WHERE id=$1 AND NOT c.bot_removed AND `+needsGroupInfo, id, info.Name, info)
+	_, err = a.db.Exec(ctx, `UPDATE conversations c SET name=CASE WHEN `+missingGroupName+` THEN $2 ELSE c.name END,qq_group_info=`+mergedGroupInfo+`$3::jsonb,qq_group_info_checked_at=now() WHERE id=$1 AND NOT c.bot_removed AND `+needsGroupInfo, id, info.Name, info)
 	return err
 }

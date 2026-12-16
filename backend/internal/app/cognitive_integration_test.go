@@ -174,7 +174,7 @@ func TestCognitiveMemoryCrossBotAndCompanionPipeline(t *testing.T) {
 	splitID := unlinked["newSubjectId"].(string)
 	requestJSON(t, client, http.MethodPost, server.URL+"/api/subjects/merge", map[string]string{"primaryId": subMergedA, "secondaryId": splitID}, 200)
 
-	// 4. Persona activation + real-time emotion perception + semantic split + typing + director_notes in DM.
+	// 4. Persona activation + real-time emotion perception + empathy reply + typing + director_notes in DM.
 	personaPatch := map[string]any{
 		"expertise":     map[string]any{"score": 20, "confidence": 0.9, "evidence": "刚接触接口"},
 		"communication": map[string]any{"patience": map[string]any{"score": 25, "confidence": 0.9, "evidence": "回复很急"}},
@@ -206,11 +206,12 @@ func TestCognitiveMemoryCrossBotAndCompanionPipeline(t *testing.T) {
 	if !strings.Contains(lastMain, "情绪优先") || !strings.Contains(lastMain, "不要说教") {
 		t.Fatalf("persona & emotion guidance missing from main chat prompt: %s", lastMain)
 	}
-	// Semantic split produced 2 outbound messages with dynamic delay.
-	var outCount int
-	check(pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE conversation_id=$1 AND direction='outbound' AND event_type='AI_RESPONSE'", convDmB).Scan(&outCount))
-	if outCount != 2 {
-		t.Fatalf("expected 2 semantically split replies, got %d", outCount)
+	// Empathy replies stay in a single message even if the model inserts a
+	// business-mode split marker. Neither the marker nor a half-reply may leak.
+	var replies []string
+	check(pool.QueryRow(ctx, "SELECT array_agg(content) FROM messages WHERE conversation_id=$1 AND direction='outbound' AND event_type='AI_RESPONSE'", convDmB).Scan(&replies))
+	if len(replies) != 1 || strings.Contains(replies[0], "|||") || !strings.Contains(replies[0], "抱抱你") || !strings.Contains(replies[0], "随时说") {
+		t.Fatalf("expected one complete empathy reply, got %q", replies)
 	}
 
 	// 5. Fast-path evaluate + slow-path reflection + group digest + proactive trigger.

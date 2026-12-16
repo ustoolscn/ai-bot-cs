@@ -569,7 +569,11 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 	}
 	fb := dataMap(t, raw)
 	for table, key := range map[string]string{"entries": "entryId", "candidates": "candidateId"} {
-		preview, err := client.Get(fmt.Sprintf("%s/api/knowledge/%s/%s/image", server.URL, table, fb[key]))
+		var materialID string
+		if err := pool.QueryRow(ctx, "SELECT material_meta->0->>'id' FROM knowledge_"+table+" WHERE id=$1", fb[key]).Scan(&materialID); err != nil || materialID == "" {
+			t.Fatalf("%s missing feedback image: %v", table, err)
+		}
+		preview, err := client.Get(fmt.Sprintf("%s/api/knowledge/%s/%s/materials/%s", server.URL, table, fb[key], materialID))
 		if err != nil {
 			t.Fatal(err)
 		}

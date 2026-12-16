@@ -58,7 +58,7 @@ export const navGroups: NavGroup[] = [
         label: '群与会话',
         description: '像 QQ 一样直接在群里聊天，接待设置与群管理在设置里',
         icon: icon(ChatDotRound),
-        keywords: '成员 入群 审批 禁言 发言审核 发送 群管理 客服学习',
+        keywords: '成员 入群 审批 禁言 发言审核 发送 群管理 智能欢迎 群公告 入群须知 群权限 客服学习',
       },
       {
         path: '/operations',

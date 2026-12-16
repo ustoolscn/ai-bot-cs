@@ -1,7 +1,9 @@
 <template>
+  <QQGroupStatus :conversation="conversation" @updated="$emit('updated')" />
+  <QQGroupAnnouncements :conversation-id="conversationId" />
   <section v-loading="loading.profile" class="panel">
     <div class="panel-head">
-      <div><h2>QQ 群资料</h2><p>从 QQ 实时读取。</p></div>
+      <div><h2>QQ 群资料</h2><p>从 QQ 实时读取，刷新不会覆盖自定义群名。</p></div>
       <el-button :icon="Refresh" @click="loadProfile">刷新</el-button>
     </div>
     <div class="panel-body">
@@ -86,12 +88,17 @@ import { Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { request } from '@/api/client'
 
-const props = defineProps<{ conversationId: string }>()
+import type { Conversation } from '@/types'
+import QQGroupStatus from './QQGroupStatus.vue'
+import QQGroupAnnouncements from './QQGroupAnnouncements.vue'
+
+defineEmits<{ updated: [] }>()
+const props = defineProps<{ conversationId: string; conversation: Conversation }>()
 const base = '/conversations/' + props.conversationId + '/qq/'
 type Application = { member_openid: string; join_request_id: string; username: string; union_openid: string; bot: boolean; apply_at: string; apply_source: string; invited_by: string; risk_tips: string; verify_info?: { verify_message: string; review_qa_list: { question: string; answer: string }[] } }
 type Muted = { member_openid: string; username: string; mute_expire_at: string }
 type Rule = { mode: string; schedule_rules?: { task_id: string; start_at: string; end_at: string; enabled: boolean }[]; recurring_rules?: { task_id: string; weekdays: number[]; start_time: string; end_time: string; enabled: boolean }[] }
-type Info = { group_name: string; group_finger_memo: string; group_class_text: string; group_tags: string[]; group_member_num: number; group_openid: string; union_group_openid: string }
+type Info = { owner_openid?: string; owner_union_openid?: string; group_name: string; group_finger_memo: string; group_class_text: string; group_tags: string[]; group_member_num: number; group_openid: string; union_group_openid: string }
 
 const loading = reactive({ profile: false, applications: false, mutes: false })
 const info = ref<Info>()
@@ -107,9 +114,9 @@ const rejecting = ref<Application | null>(null)
 const reason = ref('')
 const block = ref(false)
 
-const profileRows = computed(() => {
+const profileRows = computed<[string, string | undefined][]>(() => {
   const v = info.value!
-  return [['群名', v.group_name], ['群人数', v.group_member_num != null ? String(v.group_member_num) : ''], ['分类', v.group_class_text], ['标签', v.group_tags?.join('、')], ['群介绍', v.group_finger_memo], ['群 OpenID', v.group_openid], ['跨应用群标识', v.union_group_openid]]
+  return [['群名', v.group_name], ['群人数', v.group_member_num != null ? String(v.group_member_num) : ''], ['分类', v.group_class_text], ['标签', v.group_tags?.join('、')], ['群介绍', v.group_finger_memo], ['群主 OpenID', v.owner_openid], ['群主跨应用标识', v.owner_union_openid], ['群 OpenID', v.group_openid], ['跨应用群标识', v.union_group_openid]]
 })
 const ruleSummary = computed(() => rule.value?.mode ? `全员禁言模式：${rule.value.mode}。也可以按成员单独禁言。` : '按成员单独禁言或解除禁言。')
 const explain = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback
@@ -117,9 +124,7 @@ const explain = (e: unknown, fallback: string) => e instanceof Error ? e.message
 async function loadProfile() {
   loading.profile = true
   try {
-    const [profile, limits] = await Promise.all([request<Info>({ url: base + 'profile' }), request<{ extended: boolean }>({ url: base + 'limits' })])
-    info.value = profile
-    extended.value = limits.extended
+    info.value = await request<Info>({ url: base + 'profile' })
   } catch (e) { ElMessage.error(explain(e, '读取 QQ 群资料失败')) } finally { loading.profile = false }
 }
 async function loadApplications(more: boolean) {
@@ -137,6 +142,10 @@ async function loadMutes() {
     muted.value = v.members || []
     rule.value = v.global_rule
   } catch (e) { ElMessage.error(explain(e, '读取禁言列表失败')) } finally { loading.mutes = false }
+}
+async function loadLimit() {
+  try { extended.value = (await request<{ extended: boolean }>({ url: base + 'limits' })).extended }
+  catch (e) { ElMessage.error(explain(e, '读取群回复额度失败')) }
 }
 async function setLimit(value: unknown) {
   try { extended.value = (await request<{ extended: boolean }>({ url: base + 'limits', method: 'POST', data: { extended: value === true } })).extended }
@@ -158,5 +167,5 @@ function review(row: Application, op: 'approve' | 'decline') {
 }
 function mute(id: string, op: 'add' | 'update' | 'del') { return action('mutes', { member: id.trim(), op, minutes: minutes.value }) }
 
-onMounted(() => { void loadProfile(); void loadApplications(false); void loadMutes() })
+onMounted(() => { void loadProfile(); void loadLimit(); void loadApplications(false); void loadMutes() })
 </script>

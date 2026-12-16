@@ -11,11 +11,11 @@ func TestMigrationsOrderingAndTransactionSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrationNames failed: %v", err)
 	}
-	if len(names) < 53 {
-		t.Fatalf("expected at least 53 migrations, got %d", len(names))
+	if len(names) < 56 {
+		t.Fatalf("expected at least 56 migrations, got %d", len(names))
 	}
-	if names[len(names)-1] != "053_cleanup_legacy_schema.sql" {
-		t.Fatalf("unexpected latest migration: %s", names[len(names)-1])
+	if names[55] != "056_qq_bot_state.sql" {
+		t.Fatalf("missing QQ group state migration at version 56: %s", names[55])
 	}
 
 	prefixRe := regexp.MustCompile(`^\d{3}_[a-z0-9_]+\.sql$`)

@@ -93,6 +93,8 @@ type BackendConversation = {
   updatedAt?: string
   messageCount?: number | string
   memberCount?: number | string
+  qqBotState?: Conversation['qqBotState'] | null
+  welcomeEnabled?: boolean
   hasFullMessageEvents?: boolean
   knowledgeBaseIds?: string[]
 }
@@ -217,6 +219,8 @@ function mapConversation(item: BackendConversation): Conversation {
       : 'disabled',
     messageCount: Number(item.messageCount || 0),
     memberCount: Number(item.memberCount || 0),
+    qqBotState: item.qqBotState ?? undefined,
+    welcomeEnabled: Boolean(item.welcomeEnabled),
     hasFullMessageEvents: Boolean(item.hasFullMessageEvents),
     contextLimit: item.contextLimit,
     knowledgeBaseNames: [],

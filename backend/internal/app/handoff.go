@@ -253,7 +253,7 @@ func queueHuman(ctx context.Context, tx pgx.Tx, mid string, actor ticketActor, b
 	if err != nil {
 		return "", err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO outbox_tasks(message_id,msg_seq) SELECT $1,COALESCE(max(t.msg_seq),1)+1 FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=$2 AND m.reply_to_message_id=$3`, id, conv, platform)
+	_, err = tx.Exec(ctx, `INSERT INTO outbox_tasks(message_id,msg_seq) SELECT $1,COALESCE(max(t.msg_seq),0)+1 FROM outbox_tasks t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=$2 AND m.reply_to_message_id=$3`, id, conv, platform)
 	if err == nil && ticket != nil {
 		_, err = tx.Exec(ctx, "UPDATE handoffs SET reply_id=$1,updated_at=now(),paused_until=now()+idle_minutes*interval '1 minute' WHERE id=$2", id, *ticket)
 	}

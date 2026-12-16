@@ -1,17 +1,34 @@
 package app
 
 import (
-	"ai-bot/backend/internal/qq"
+	"context"
 	"errors"
-	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
 	"net/url"
 	"time"
+
+	"ai-bot/backend/internal/qq"
+	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 )
 
-func (a *App) groupClient(c *gin.Context) (*qq.Client, string) {
+// A tool call can only resolve the group of its current active service.
+func (a *App) qqGroupClient(ctx context.Context, id, botID string) (*qq.Client, string, error) {
 	var group, app, enc string
-	err := a.db.QueryRow(c.Request.Context(), `SELECT c.platform_id,b.app_id,b.app_secret_enc FROM conversations c JOIN bots b ON b.id=c.bot_id WHERE c.id=$1 AND c.type='group' AND c.channel='qq'`, c.Param("id")).Scan(&group, &app, &enc)
+	err := a.db.QueryRow(ctx, `SELECT c.platform_id,b.app_id,b.app_secret_enc FROM conversations c
+		JOIN bots b ON b.id=c.bot_id WHERE c.id=$1 AND c.type='group' AND c.channel='qq' AND NOT c.bot_removed
+		AND ($2='' OR (b.id::text=$2 AND c.enabled AND b.enabled))`, id, botID).Scan(&group, &app, &enc)
+	if err != nil {
+		return nil, "", err
+	}
+	secret, err := a.cipher.Decrypt(enc)
+	if err != nil {
+		return nil, "", errors.New("读取机器人凭证失败")
+	}
+	return qq.NewClient(app, secret, a.cfg.QQAPIBaseURL, a.cfg.QQTokenURL), group, nil
+}
+
+func (a *App) groupClient(c *gin.Context) (*qq.Client, string) {
+	client, group, err := a.qqGroupClient(c.Request.Context(), c.Param("id"), "")
 	if errors.Is(err, pgx.ErrNoRows) {
 		fail(c, 404, "not_found", "群聊不存在")
 		return nil, ""
@@ -20,13 +37,20 @@ func (a *App) groupClient(c *gin.Context) (*qq.Client, string) {
 		fail(c, 500, "database_error", "读取群资料失败")
 		return nil, ""
 	}
-	secret, err := a.cipher.Decrypt(enc)
-	if err != nil {
-		fail(c, 500, "secret_error", "读取机器人凭证失败")
-		return nil, ""
-	}
-	return qq.NewClient(app, secret, a.cfg.QQAPIBaseURL, a.cfg.QQTokenURL), group
+	return client, group
 }
+
+func failQQRead(c *gin.Context, code string, err error) {
+	switch {
+	case errors.Is(err, qq.ErrReadPermission), errors.Is(err, qq.ErrGroupInfoPermission):
+		fail(c, 403, code+"_permission", err.Error())
+	case errors.Is(err, qq.ErrReadRateLimit):
+		fail(c, 429, code+"_rate_limit", err.Error())
+	default:
+		fail(c, 502, code, err.Error())
+	}
+}
+
 func (a *App) qqGroupRead(c *gin.Context) {
 	client, group := a.groupClient(c)
 	if client == nil {
@@ -36,6 +60,12 @@ func (a *App) qqGroupRead(c *gin.Context) {
 	query := url.Values{}
 	var path string
 	switch c.Param("section") {
+	case "announcements":
+		a.qqGroupAnnouncements(c, client, group)
+		return
+	case "state":
+		a.refreshQQBotState(c, client, group)
+		return
 	case "limits":
 		var extended bool
 		if err := a.db.QueryRow(ctx, "SELECT qq_extended_replies FROM conversations WHERE id=$1", c.Param("id")).Scan(&extended); err != nil {
@@ -47,7 +77,12 @@ func (a *App) qqGroupRead(c *gin.Context) {
 	case "profile":
 		info, err := client.GroupInfo(ctx, group)
 		if err != nil {
-			fail(c, 502, "qq_group_info", err.Error())
+			failQQRead(c, "qq_group_info", err)
+			return
+		}
+		// Reading a profile must not overwrite the administrator's display name.
+		if _, err = a.db.Exec(ctx, `UPDATE conversations SET qq_group_info=`+mergedGroupInfo+`$2::jsonb,qq_group_info_checked_at=now() WHERE id=$1`, c.Param("id"), info); err != nil {
+			fail(c, 500, "database_error", "保存群资料失败")
 			return
 		}
 		ok(c, info)
@@ -66,12 +101,16 @@ func (a *App) qqGroupRead(c *gin.Context) {
 	}
 	data, err := client.GroupManagement(ctx, group, path, query)
 	if err != nil {
-		fail(c, 502, "qq_read", err.Error())
+		failQQRead(c, "qq_read", err)
 		return
 	}
 	ok(c, data)
 }
 func (a *App) qqGroupAction(c *gin.Context) {
+	if c.Param("section") == "welcome" {
+		a.setGroupWelcome(c)
+		return
+	}
 	if c.Param("section") == "limits" {
 		var in struct{ Extended *bool }
 		if c.ShouldBindJSON(&in) != nil || in.Extended == nil {

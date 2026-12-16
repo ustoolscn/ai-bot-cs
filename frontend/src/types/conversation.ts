@@ -9,7 +9,34 @@ export interface ChatPreview {
   mentionNames?: Record<string, string>
 }
 
+export interface QQBotState {
+  memberOpenId: string
+  joinedAt?: string
+  allowProactiveMsg?: boolean
+  recvMsgSetting?: 'all' | 'only_mention' | 'mention_and_context'
+  memberRole?: 'admin' | 'member' | 'owner'
+  adminPermissions?: Partial<Record<'remove_member' | 'recall_others_message' | 'at_all_members', boolean>>
+  updatedAt: string
+  syncedAt?: string
+}
+
+export interface QQAnnouncementPage {
+  nextCursor: string
+  items: {
+    type: 'instruction' | 'announcement'
+    content: string
+    publishedAt: string
+    pinned: boolean
+    publisherName: string
+    publisherOpenId: string
+    readCount: number
+    images: string[]
+  }[]
+}
+
 export interface Conversation {
+  qqBotState?: QQBotState
+  welcomeEnabled?: boolean
   serviceName?: string
   id: string
   botId: string

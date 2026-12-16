@@ -87,6 +87,8 @@ func (a *App) runJob(ctx context.Context, j agentJob) error {
 	switch j.Kind {
 	case "cache_message_images":
 		err = a.cacheMessageImages(ctx, str("messageId"))
+	case "group_welcome":
+		err = a.generateWelcome(ctx, str("conversationId"), str("member"), str("joined"))
 	case "qq_group_identity":
 		err = a.refreshMissingGroupInfo(ctx, str("conversationId"))
 	case "qq_interaction_ack":

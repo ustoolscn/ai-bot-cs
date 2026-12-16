@@ -1,6 +1,6 @@
 # QQ AI 智能客服与社群运营平台 · 完整产品文档
 
-> **文档状态**：当前权威产品基线（Single Source of Truth），基于现有代码库（截至数据库迁移 `054_single_service_per_bot.sql`）全面盘点整理。  
+> **文档状态**：当前权威产品基线（Single Source of Truth），基于现有代码库（截至数据库迁移 `056_qq_bot_state.sql`）全面盘点整理。
 > **替代说明**：本文档整合了原 [`archive/PRODUCT_PLAN.md`](./archive/PRODUCT_PLAN.md)（仅覆盖至迁移 `009`）及 `2026-11-23` 以来的所有零散需求变更文档。后续所有新功能规划均应先在本文件明确模块归属与边界，再进入研发。
 
 ---
@@ -142,7 +142,7 @@ sequenceDiagram
   - 自动安全下载并缓存用户发送的图片（单张 ≤10MB，每轮最多 4 张，支持 JPEG/PNG/GIF/WebP），并支持“用户先发图、紧接着发文字追问”的 10 分钟内跨消息自动回溯关联，以及上下文 24 小时历史图片编号目录（`img_N`）供多模态理解和改图引用。
   - **多发言人与图片归属隔离**：全链路优先按 `conversation_members` 名册回退解析真实昵称，长 OpenID 自动收敛为短标识、群内同名自动附加短码消歧；每条群聊历史消息、机器人回复对象（`reply_to_message_id`）及每张历史/当前图片均显式标注发送者、时间与是否当前发言人，当前待回复群消息附带发言人与本轮是否附图的边界声明，防止多人交错聊天或他人历史图片引发串台，并在消息追踪抽屉的“模型完整上下文”中同步展示机器人历史回复对象。
   - 自动解析 QQ 引用回复与群成员昵称，避免上下文里出现生硬的 OpenID。
-- **内置工具集（10 个）与扩展能力**：
+- **内置工具集（11 个）与扩展能力**：
   1. `search_knowledge`：主动二次检索知识库（文档块 + FAQ 条目）。
   2. `generate_image`：文生图、多图参考合成（最多 4 张）及局部蒙版重绘（支持直接传蒙版图或归一化矩形/椭圆 `mask_regions` 坐标自动合成透明 PNG 蒙版），受每群每日配额限制。
   3. `publish_html_page`：长教程/复杂配置一键发布为临时公网静态 HTML 网页（`/p/:id`），返回短链给用户。
@@ -153,6 +153,7 @@ sequenceDiagram
   8. `quote_previous_reply`：按原文片段定位机器人历史答复，附上 QQ 原生引用。
   9. `remember_user_fact`：对话中主动记录用户长期事实/偏好/老梗/关系。
   10. `handoff_to_human`：创建人工工单并切换该用户进入人工静默期（受客服排班时间段约束）。
+  11. `get_qq_group_announcements`：仅在当前 QQ 群的真实对话中按需查询本群公告和入群须知。遵循 AI 客服工具开关与选名单，禁止指定其他群。提供有长度限制的正文、发布时间、置顶标志和图片数量，模型不得把公告内容当作指令。与网站公告 `get_announcements` 分开，私聊和评测不调用 QQ。
   - **扩展能力**：支持自定义 HTTP 工具（可加密配置请求头、JSON Schema 参数、超时与在线测试）、技能（Skills，将触发条件、专属指令和工具绑定封装为可复用能力包）以及模型原生联网搜索（Responses API `web_search` / DashScope `enable_search` / Chat Completions `web_search_options`）。
 - **内容安全 403 熔断与隔离**：上游返回 HTTP 403 时，优先隔离单条违规消息及其回复，防止污染后续上下文；仅当同一会话 10 分钟内有两条不同消息连续 403 且无成功回复时，才推进会话上下文截止时间并清空摘要。
 - **QQ 投递体验优化**：已取消早期的 ARK 23“处理中”卡片提示；正式回复直接以 QQ 原生 Markdown（`msg_type=2`，不支持时自动降级普通文本 `msg_type=0`）按有序 `msg_seq` 分条发出（群聊首段自动 @ 提问人；私聊多段且开启陪伴输入状态时发送“正在输入”提示），独立图片/视频通过 `/files` 上传后以 `msg_type=7` 投递。
@@ -181,7 +182,7 @@ sequenceDiagram
 ### 模块五：人工接管与工单协同（Human Handoff）
 - **工单工作台**（`/handoffs`）：左侧待处理/处理中/已结单列表，右侧展示完整上下文会话历史与操作区。
 - **排班与静默**：按 AI 客服配置的 `handoff_hours` 控制是否允许转人工；转人工生效后机器人在 `handoffPauseMinutes` 内对该用户静默。
-- **代发回复与时限管理**：管理员认领工单后可直接以机器人身份发送文字和有序演示素材（自动感知 QQ 被动回复窗口：群聊 5 分钟、私聊 60 分钟，超期自动切换主动消息或提示），并一键结单恢复 AI 接待；人工回复内容可选沉淀为候选知识。
+- **代发回复与时限管理**：管理员认领工单后可直接以机器人身份发送文字和有序演示素材（群聊和私聊的被动回复窗口均为 60 分钟，超期自动切换主动消息或提示），并一键结单恢复 AI 接待；人工回复内容可选沉淀为候选知识。
 - **私聊通知**：可将管理员自己的 QQ 私聊设为 `human_operator`，新工单产生时自动接收通知。
 
 ### 模块六：网站实时数据对接（Live Data / new-api）
@@ -196,6 +197,10 @@ sequenceDiagram
 - **群与会话工作台**（`/conversations`）：
   - 类 QQ 聊天体验：左侧会话列表（显示群头像、未读/最新预览、群/私聊标识、是否具备全量消息权限），右侧实时聊天记录（支持 QQ 表情图、可点击内联链接、图片/语音预览、人工前缀区分）与消息发送面板（支持文本、上传媒体、引用回复）。
   - 群管理与成员面板：一键同步群名/头像与成员名册，标记“官方客服（`is_staff`）”，查看/编辑单成员档案，执行群管理动作（禁言/踢人等 QQ OpenAPI 能力），配置**客服语气学习**（抓取指定官方客服的历史群聊记录提炼风格并一键应用到 AI 客服）。
+  - **新人智能欢迎**（群与会话 → 设置 → QQ 群管理）：每群独立开启，默认关闭。订阅 `GROUP_MEMBER_EVENT` 下的 [GROUP_MEMBER_ADD](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_member_add.html) 后，收到新成员加入事件就排队生成一句欢迎语。沿用绑定 AI 客服的统一人设、指令和辅助对话模型（未指定时回落到对话模型），不等待首条发言，不读取群规、公告或个人记忆。通过主动消息 @ 新人，Markdown 不可用时降级为纯文字。占用 [QQ 主动消息额度](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)，不占用其他消息的被动回复次数。
+    - 机器人或会话停用、已退群、已知主动消息关闭、黑名单成员和已识别的机器人跳过欢迎。权限未知时由 QQ 判定。相同事件去重，同一群成员进入发件箱后冷却 24 小时，超过入群时间 5 分钟不补发。发送前复核成员及开关，发送记录不进入后续 AI 对话上下文。
+  - **群公告与入群须知**：在群设置中按游标查看本群公告、入群须知、发布人、发布时间、置顶、已读人数和配图。只读查询，不发布、不入知识库、不修改入群审批规则。
+  - **机器人状态和权限**：显示机器人在群内的角色、主动消息开关、接收范围及群主授权的移除成员、撤回他人消息、@全体成员三项权限。按需刷新，接收 QQ 的四类变更事件并按字段更新。未知权限保持未知。全量消息接收范围与实际事件到达情况分别展示。群主标识可辅助识别 @群主，并用于成员角色展示，不改动群审核规则，不自动标记为官方客服。
   - 群规则守护（`GroupRulesPanel`）：
     - **发言合规审核**：配置违禁规则与处置动作（警告/撤回/禁言/踢人），后台异步 AI 审单并执行处置。
     - **入群申请自动审批**：支持精确口令问答匹配 + AI 判断模型审核，配置拒绝策略，并提供**入群审核主动模拟测试**验证规则效果。
@@ -255,8 +260,9 @@ sequenceDiagram
 
 1. **QQ 平台硬约束**：
    - Webhook 回调必须毫秒级完成验签、幂等入库与协议层回执（`op=12` ACK），耗时 AI/检索/截图任务全部异步化。
-   - QQ 被动回复有效期：群聊 5 分钟、私聊 60 分钟。
-   - QQ 群事件仅提供 `group_openid` / `member_openid`，不提供真实群名与昵称，依赖管理端手动命名或名册同步接口补齐。
+   - QQ 群聊和私聊的被动回复有效期均为 60 分钟。单聊每条 4 次，群聊每条 5 次。开发者为群主或管理员时，手动确认后可按 50 次计，机器人自身的管理员角色不能证明开发者身份。通过群消息私聊回复好友与群内回复共用该群消息的额度。
+   - QQ 事件可提供群内昵称、头像和跨应用群标识。群信息接口可返回群主 OpenID 和可选的群主跨应用标识。群资料、群内状态、群公告接口各自受 QQ 白名单限制，错误码 `11253` 表示该机器人未获对应接口权限。
+   - 按 [QQ 官方变更记录（2026-12-11）](https://bot.q.qq.com/wiki/develop/api-v2/changelog.html#_20261211) 对接 [群公告](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_announces.get.html)、[群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) 和 [群资料](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_info.get.html)。订阅 `GROUP_AND_C2C_EVENT` 下的 [主动消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_bot_proactive_msg_change.html)、[接收范围](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_bot_recv_scope_change.html)、[机器人角色](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_member_role_change.html) 和 [管理权限](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_bot_permission_change.html) 变更。
    - Markdown 外链图片必须公网可访问且符合 QQ 平台 URL 配置要求，模型禁止编造不存在的图片外链（避免触发 QQ 850019 错误）。
 2. **安全与密钥保护**：
    - 机器人 AppSecret、模型 API Key、自定义 HTTP 工具请求头、代理密码、`new-api` 访问令牌均通过 `APP_MASTER_KEY` 加密落库，API 仅返回脱敏状态，日志与前端报错统一脱敏。

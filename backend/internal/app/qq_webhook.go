@@ -252,7 +252,11 @@ func (a *App) persistQQGroupEvent(ctx context.Context, tx pgx.Tx, botID string, 
 	if env.T == "GROUP_JOIN_REQUEST" {
 		return a.queueJoinApproval(ctx, tx, botID, env.D)
 	}
-	if env.T != "GROUP_ADD_ROBOT" && env.T != "GROUP_DEL_ROBOT" && env.T != "GROUP_MEMBER_ADD" && env.T != "GROUP_MEMBER_REMOVE" && env.T != "GROUP_MSG_RECEIVE" && env.T != "GROUP_MSG_REJECT" {
+	switch env.T {
+	case qq.ProactiveChange, qq.ReceiveScopeChange, qq.MemberRoleChange, qq.PermissionChange:
+		return persistQQBotChange(ctx, tx, botID, env, contextLimit)
+	case "GROUP_ADD_ROBOT", "GROUP_DEL_ROBOT", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE", "GROUP_MSG_RECEIVE", "GROUP_MSG_REJECT":
+	default:
 		return nil
 	}
 	var event struct {
@@ -282,8 +286,9 @@ func (a *App) persistQQGroupEvent(ctx context.Context, tx pgx.Tx, botID string, 
 	}
 	if env.T == "GROUP_DEL_ROBOT" || env.T == "GROUP_ADD_ROBOT" {
 		removed := env.T == "GROUP_DEL_ROBOT"
-		_, err = tx.Exec(ctx, `UPDATE conversations SET bot_removed=$2,membership_event_at=$3 WHERE id=$1
-			AND (membership_event_at IS NULL OR membership_event_at<=$3)`, conversationID, removed, occurred)
+		_, err = tx.Exec(ctx, `UPDATE conversations SET bot_removed=$2,membership_event_at=$3,
+			qq_bot_state=CASE WHEN bot_removed<>$2 THEN jsonb_build_object('since',$4::bigint) ELSE qq_bot_state END
+			WHERE id=$1 AND (membership_event_at IS NULL OR membership_event_at<=$3)`, conversationID, removed, occurred, occurred.Unix())
 		return err
 	}
 	memberID := event.MemberOpenID
@@ -299,6 +304,9 @@ func (a *App) persistQQGroupEvent(ctx context.Context, tx pgx.Tx, botID string, 
 	}
 	if err == nil && env.T == "GROUP_MEMBER_ADD" && event.MemberOpenID != "" {
 		err = a.queueBlockedKick(ctx, tx, botID, conversationID, memberID)
+		if err == nil && event.Timestamp > 0 {
+			err = queueWelcome(ctx, tx, conversationID, memberID, occurred)
+		}
 	}
 	return err
 }

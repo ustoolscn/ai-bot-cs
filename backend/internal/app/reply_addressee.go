@@ -1068,13 +1068,18 @@ func (a *App) groupAddresseeRoster(ctx context.Context, conversationID string, r
 	if !needDBLookup || a == nil || a.db == nil || conversationID == "" {
 		return out
 	}
-	rows, err := a.db.Query(ctx, `SELECT platform_user_id,
-		COALESCE(NULLIF(NULLIF(display_name,platform_user_id),''), NULLIF(NULLIF(qq_username,platform_user_id),'')) AS name,
-		COALESCE(NULLIF(qq_username,platform_user_id),'') AS username,
-		COALESCE(is_staff,false) OR lower(COALESCE(qq_role,'')) IN ('owner','admin') AS is_official
-		FROM conversation_members
-		WHERE conversation_id=$1 AND active
-		ORDER BY (COALESCE(is_staff,false) OR lower(COALESCE(qq_role,'')) IN ('owner','admin')) DESC, last_seen_at DESC NULLS LAST LIMIT 150`, conversationID)
+	rows, err := a.db.Query(ctx, `WITH roster AS (
+		SELECT cm.platform_user_id,
+			COALESCE(NULLIF(NULLIF(cm.display_name,cm.platform_user_id),''), NULLIF(NULLIF(cm.qq_username,cm.platform_user_id),'')) AS name,
+			COALESCE(NULLIF(cm.qq_username,cm.platform_user_id),'') AS username,
+			cm.is_staff OR lower(`+qqMemberRoleSQL+`) IN ('owner','admin') AS is_official, cm.last_seen_at
+		FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id
+		WHERE c.id=$1 AND cm.active
+		ORDER BY is_official DESC, cm.last_seen_at DESC NULLS LAST LIMIT 150
+	)
+	SELECT platform_user_id,name,username,is_official FROM roster
+	UNION ALL SELECT `+profileOwnerSQL+`,NULL,'',true FROM conversations c
+	WHERE c.id=$1 AND `+profileOwnerSQL+` IS NOT NULL`, conversationID)
 	if err != nil {
 		return out
 	}

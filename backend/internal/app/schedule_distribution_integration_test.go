@@ -160,14 +160,8 @@ func TestScheduleDistributionAndReviewDeletion(t *testing.T) {
 	requestJSON(t, client, "DELETE", path, nil, 200)
 	count(0, "SELECT count(*) FROM scheduled_posts WHERE id=$1", listID)
 
-	// Replaying migrations also upgrades an old single-group task with its existing delivery job.
-	oldJob := uuid.NewString()
-	legacy := insert("INSERT INTO scheduled_posts(conversation_id,send_time,instruction,source,last_run_date,last_job_id) VALUES($1,'08:00','旧任务','group',current_date,$2)", one, oldJob)
-	_, err = pool.Exec(ctx, "DELETE FROM schema_migrations WHERE name='019_global_schedules.sql'")
-	check(err)
+	// Re-run startup on the current schema. The pre-019 upgrade is exercised
+	// from the original single-group schema in TestScheduleAndAttributionUpgrade.
 	check(db.Migrate(ctx, pool))
-	check(db.Migrate(ctx, pool))
-	count(1, "SELECT count(*) FROM schedule_targets WHERE schedule_id=$1 AND conversation_id=$2", legacy, one)
-	count(1, "SELECT count(*) FROM schedule_runs r JOIN schedule_deliveries d ON d.run_id=r.id WHERE r.schedule_id=$1 AND d.job_id=$2", legacy, oldJob)
-	count(1, "SELECT count(*) FROM scheduled_posts WHERE id=$1 AND conversation_id IS NULL AND last_run_date=current_date", legacy)
+	count(0, "SELECT count(*) FROM scheduled_posts")
 }

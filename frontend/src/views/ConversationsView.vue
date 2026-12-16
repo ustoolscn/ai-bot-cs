@@ -16,7 +16,7 @@
             <span class="conv-text">
               <span class="inbox-item-top"><em class="conv-type" :class="c.type">{{ c.type === 'group' ? '群聊' : '私聊' }}</em><strong>{{ c.name }}</strong><time>{{ shortTime(c.lastMessage?.at) }}</time></span>
               <p>{{ preview(c) }}</p>
-              <small>{{ c.botName }}<template v-if="c.triggerMode === 'disabled'"> · 已停用</template><template v-else-if="c.type === 'group' && c.triggerMode === 'smart' && !c.hasFullMessageEvents"> · <b class="danger-text">未收到群全量消息</b></template></small>
+              <small>{{ c.botName }}<template v-if="c.triggerMode === 'disabled'"> · 已停用</template><template v-else-if="c.type === 'group' && c.triggerMode === 'smart' && scopeWarning(c)"> · <b class="danger-text">{{ scopeWarning(c) }}</b></template></small>
             </span>
           </button>
           <EmptyState v-if="!loading && !filtered.length" compact :title="conversations.length ? '没有匹配的会话' : '还没有会话'" :description="conversations.length ? '换个关键词或筛选试试。' : '把机器人拉进 QQ 群，或有人私聊它之后，会自动出现在这里。'" />
@@ -63,7 +63,7 @@
             <ConversationSettings v-if="section === 'settings'" :conversation="current" @saved="load" />
             <MembersPanel v-else-if="section === 'members'" :conversation-id="current.id" :conversation-name="current.name" :is-group="current.type === 'group'" :bot-id="current.botId" :bot-name="current.botName" @synced="load" />
             <GroupRulesPanel v-else-if="section === 'rules'" :conversation-id="current.id" />
-            <QQGroupPanel v-else-if="section === 'qq'" :conversation-id="current.id" />
+            <QQGroupPanel v-else-if="section === 'qq'" :conversation-id="current.id" :conversation="current" @updated="load" />
             <ComposePanel v-else-if="section === 'send'" :row="current" />
           </div>
         </Transition>
@@ -77,6 +77,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ChatLineSquare, Delete, MoreFilled, Refresh, Search, Setting } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { scopeWarning } from '@/utils/qqGroup'
 import { api } from '@/api'
 import { useAdminEvents } from '@/composables/useAdminEvents'
 import PageHeader from '@/components/PageHeader.vue'
@@ -142,7 +143,7 @@ const sections = computed(() => {
     { id: 'members', label: group ? '成员与客服学习' : '用户', hint: group ? '官方客服、拉黑、记忆' : '记忆、拉黑' },
     ...(group ? [
       { id: 'rules', label: '群规则', hint: '自动审批、发言审核' },
-      { id: 'qq', label: '入群与禁言', hint: '群资料、入群申请、禁言' },
+      { id: 'qq', label: 'QQ 群管理', hint: '新人欢迎、权限、公告、审批与禁言' },
     ] : []),
     { id: 'send', label: '高级发送', hint: 'Markdown、卡片、按钮、素材' },
   ]

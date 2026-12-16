@@ -108,6 +108,7 @@ var builtinTools = []builtinTool{
 		"recent":      map[string]any{"type": "integer", "minimum": 1, "maximum": 24, "description": "附带最近几个小时或天的逐段统计，可选"},
 	}, "scope")}, needsLive: true},
 	{spec: domain.ToolSpec{Name: "get_announcements", Description: "获取网站最新公告和通知全文。", Parameters: objSchema(map[string]any{"limit": map[string]any{"type": "integer", "description": "返回条数，默认 3"}})}, needsLive: true},
+	{spec: groupAnnouncementSpec()},
 	{spec: domain.ToolSpec{Name: "remember_user_fact", Description: "记住关于当前用户的一条长期有用的信息（如常用分组、偏好、共同经历、老梗、个人关系）。不要记录密钥、密码等敏感信息。", Parameters: objSchema(map[string]any{"content": strProp("一句话描述的事实或经历"), "kind": map[string]any{"type": "string", "enum": []string{"fact", "preference", "issue", "episode", "inside_joke", "social"}}}, "content")}},
 	{spec: domain.ToolSpec{Name: "handoff_to_human", Description: "把当前用户转给人工客服处理。用户要求人工、涉及退款/到账/封号等需人工核实、或你无法解决时使用。", Parameters: objSchema(map[string]any{"reason": strProp("转人工原因，一句话")}, "reason")}},
 }
@@ -383,6 +384,8 @@ func (a *App) executeTool(ctx context.Context, rt *turnRuntime, call domain.Tool
 		result["queriedAt"] = status.FetchedAt
 		result["possiblyStale"] = time.Since(time.Unix(w.GeneratedAt, 0)) >= 24*time.Hour
 		return jsonString(result), nil
+	case groupAnnouncementTool:
+		return a.readGroupAnnouncements(ctx, rt, args)
 	case "get_announcements":
 		if !rt.snapshotOK {
 			return "", fmt.Errorf("网站数据暂不可用")
@@ -505,6 +508,9 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func toolSelected(rt *turnRuntime, name string) bool {
+	if name == groupAnnouncementTool && (rt.dryRun || !rt.settings.ToolsEnabled || rt.conversationType != "group" || rt.botID == "" || rt.conversationID == "") {
+		return false
+	}
 	if rt.recentStatus && isStatusTool(name) {
 		return false
 	}

@@ -73,6 +73,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { smartHint } from '@/utils/qqGroup'
 import { api } from '@/api'
 import type { Conversation, KnowledgeBase } from '@/types'
 
@@ -91,9 +92,7 @@ const knowledgeBases = ref<KnowledgeBase[]>([])
 const saving = ref(false)
 
 const triggerHint = computed(() => form.triggerMode === 'smart'
-  ? props.conversation.hasFullMessageEvents
-    ? '每条群消息都会先由判断模型决定要不要接话。'
-    : '还没收到这个群的全量消息。需要在 QQ 开放平台订阅群聊全量消息，并由群主允许机器人接收群内全部消息。'
+  ? smartHint(props.conversation)
   : form.triggerMode === 'disabled' ? '停用后机器人在这个会话里不回复任何消息。' : '只有被 @ 或私聊时才回复。')
 
 function reset() { Object.assign(form, JSON.parse(snapshot.value)) }

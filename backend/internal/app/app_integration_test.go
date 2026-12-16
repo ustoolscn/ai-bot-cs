@@ -783,7 +783,7 @@ func (m *upstreamMock) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
 		m.chatBodies = append(m.chatBodies, append([]byte(nil), body...))
 		content := ""
-		if bytes.Contains(body, []byte("当前场景")) {
+		if isMainChatRequest(body) {
 			content = m.nextChatContent
 			m.nextChatContent = ""
 		}
@@ -1115,10 +1115,20 @@ func eventually(t *testing.T, timeout time.Duration, description string, check f
 
 // mainChatRequests keeps only reply-generation requests, dropping auxiliary
 // calls (question rewrite, evaluation, summaries) made by background jobs.
+// Reply generation sends separate persona and turn-context system messages.
+// Auxiliary calls use a single system message. Keep this independent of wording.
+func isMainChatRequest(body []byte) bool {
+	var req struct{ Messages []struct{ Role string } }
+	if json.Unmarshal(body, &req) != nil {
+		return false
+	}
+	return len(req.Messages) >= 3 && req.Messages[0].Role == "system" && req.Messages[1].Role == "system"
+}
+
 func mainChatRequests(all [][]byte) [][]byte {
 	var out [][]byte
 	for _, r := range all {
-		if bytes.Contains(r, []byte("当前场景")) {
+		if isMainChatRequest(r) {
 			out = append(out, r)
 		}
 	}

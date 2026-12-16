@@ -610,7 +610,7 @@ func (a *App) handleOutbox(ctx context.Context, j outboxJob) error {
 		format = "markdown"
 	}
 	replyTo := j.ReplyTo
-	active := j.EventType == "SCHEDULED_POST" || (j.EventType == "PROACTIVE_CARE" && j.ReplyTo == "") || humanReplyNeedsActive(j, time.Now())
+	active := j.EventType == "GROUP_WELCOME" || j.EventType == "SCHEDULED_POST" || (j.EventType == "PROACTIVE_CARE" && j.ReplyTo == "") || humanReplyNeedsActive(j, time.Now())
 	if active {
 		replyTo = ""
 	}
@@ -623,6 +623,16 @@ func (a *App) handleOutbox(ctx context.Context, j outboxJob) error {
 		format = "image-only"
 	}
 	var mention, mentionName string
+	if j.EventType == "GROUP_WELCOME" {
+		mention, err = a.welcomeRecipient(ctx, j)
+		if err != nil {
+			return a.retryOutbox(ctx, j, err)
+		}
+		if mention == "" {
+			return nil
+		}
+		format, mentionName = "markdown", "新朋友"
+	}
 	var raw []byte
 	if j.EventType == "AI_RESPONSE" && j.ConversationType == "group" && j.Sequence == 1 {
 		if err := a.db.QueryRow(ctx, `SELECT m.sender_id,`+memberDisplayNameSQL+` FROM messages m LEFT JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.platform_user_id=m.sender_id WHERE m.conversation_id=$1 AND m.platform_message_id=$2 AND m.direction='inbound'`, j.ConversationRecordID, j.ReplyTo).Scan(&mention, &mentionName); err != nil {
