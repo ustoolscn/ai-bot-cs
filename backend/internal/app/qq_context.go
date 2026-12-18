@@ -110,44 +110,40 @@ func (a *App) qqMessageContext(ctx context.Context, j inboxJob, currentSenderID 
 		}
 		parts = append(parts, label+"："+agent.TruncateRunes(details.Elements, 4000))
 	}
-	if extra := dedupeMentionExtra(j.Content, details.Mentions, details.Extra); extra != "" {
+	if extra := out.missingMentionText(); extra != "" {
 		parts = append(parts, agent.TruncateRunes(extra, 1600))
 	}
 	out.Text = strings.TrimSpace(strings.Join(parts, "\n"))
 	return out, nil
 }
 
-// dedupeMentionExtra drops redundant "@name" annotations when display_mentions already rendered
-// that mention in the visible message body, keeping only stripped mentions or special markers.
-func dedupeMentionExtra(display string, mentions []qq.MentionTarget, fallback string) string {
-	if len(mentions) == 0 {
-		return strings.TrimSpace(fallback)
+// Restore only mentions stripped by QQ. Group roles belong to addressee
+// detection and must never be appended to the speaker's words.
+func (c qqTurnContext) missingMentionText() string {
+	if len(c.Mentions) == 0 {
+		return ""
 	}
-	lowerDisplay := strings.ToLower(display)
+	// display_mentions already renders native tags, even without a nickname.
+	renderedIDs := make(map[string]bool)
+	for _, match := range qqMentionTagRe.FindAllStringSubmatch(c.RawContent, -1) {
+		renderedIDs[match[1]] = true
+	}
+	lowerDisplay := strings.ToLower(c.DisplayContent)
 	var extra []string
-	for _, m := range mentions {
+	for _, m := range c.Mentions {
 		if m.Scope == "all" {
-			if !strings.Contains(lowerDisplay, "@全体成员") && !strings.Contains(lowerDisplay, "@所有人") && !strings.Contains(lowerDisplay, "@all") {
+			if !strings.Contains(lowerDisplay, "@全体成员") && !strings.Contains(lowerDisplay, "@所有人") && !strings.Contains(lowerDisplay, "@all") && !strings.Contains(lowerDisplay, "@everyone") {
 				extra = append(extra, "@全体成员")
 			}
 			continue
 		}
-		name := strings.TrimSpace(m.Name)
-		if name == "" {
-			name = strings.TrimSpace(m.ID)
-		}
-		if name == "" {
+		if anyIDInSet(m.AllIDs, renderedIDs) {
 			continue
 		}
-		alreadyVisible := strings.Contains(lowerDisplay, "@"+strings.ToLower(name))
-		if alreadyVisible && !m.Bot {
-			continue
+		name := speakerDisplayName(m.Name, m.ID)
+		if name != "" && !strings.Contains(lowerDisplay, "@"+strings.ToLower(name)) {
+			extra = append(extra, "@"+name)
 		}
-		label := name
-		if m.Bot {
-			label += "（机器人）"
-		}
-		extra = append(extra, strings.TrimSpace("@"+label+" "+m.Role))
 	}
 	return strings.Join(extra, " ")
 }

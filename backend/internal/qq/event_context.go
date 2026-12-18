@@ -16,9 +16,9 @@ type MentionTarget struct {
 }
 
 type EventDescription struct {
-	Reference, Elements, Extra string
-	IsQuote                    bool
-	Mentions                   []MentionTarget
+	Reference, Elements string
+	IsQuote             bool
+	Mentions            []MentionTarget
 }
 
 func DescribeEvent(raw []byte) EventDescription {
@@ -52,7 +52,7 @@ func DescribeEvent(raw []byte) EventDescription {
 			break
 		}
 	}
-	var extra, elements []string
+	var elements []string
 	var visit func(MessageElement, bool)
 	visit = func(e MessageElement, nested bool) {
 		if nested && strings.TrimSpace(e.Content) != "" {
@@ -109,23 +109,7 @@ func DescribeEvent(raw []byte) EventDescription {
 			}
 		}
 		r.Mentions = append(r.Mentions, target)
-
-		if target.Scope == "all" {
-			extra = append(extra, "@全体成员")
-			continue
-		}
-		name := target.Name
-		if name == "" {
-			name = target.ID
-		}
-		if m.Bot {
-			name += "（机器人）"
-		}
-		if name != "" {
-			extra = append(extra, strings.TrimSpace("@"+name+" "+target.Role))
-		}
 	}
 	r.Elements = strings.Join(elements, "\n")
-	r.Extra = strings.Join(extra, " ")
 	return r
 }

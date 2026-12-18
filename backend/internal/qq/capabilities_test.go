@@ -88,7 +88,7 @@ func TestMultipartMedia(t *testing.T) {
 }
 func TestReferenceFallbackAndVoice(t *testing.T) {
 	e := DescribeEvent([]byte(`{"d":{"message_type":103,"message_scene":{"ext":["ref_msg_idx=target","auth_token=private"]},"msg_elements":[{"content":"old text","attachments":[{"asr_refer_text":"voice"}]}],"mentions":[{"scope":"all"}]}}`))
-	if e.Reference != "target" || !strings.Contains(e.Elements, "old text") || !strings.Contains(e.Elements, "voice") || e.Extra != "@全体成员" || strings.Contains(e.Elements, "auth_token") {
+	if e.Reference != "target" || !strings.Contains(e.Elements, "old text") || !strings.Contains(e.Elements, "voice") || len(e.Mentions) != 1 || e.Mentions[0].Scope != "all" || strings.Contains(e.Elements, "auth_token") {
 		t.Fatal(e)
 	}
 }
@@ -104,7 +104,7 @@ func TestDescribeEventStructuredMentions(t *testing.T) {
 	if len(e.Mentions) != 4 {
 		t.Fatalf("expected 4 structured mentions, got %+v", e.Mentions)
 	}
-	if e.Mentions[0].ID != "uB" || e.Mentions[0].Name != "老王" || e.Mentions[0].IsYou || e.Mentions[0].Bot {
+	if e.Mentions[0].ID != "uB" || e.Mentions[0].Name != "老王" || e.Mentions[0].Role != "member" || e.Mentions[0].IsYou || e.Mentions[0].Bot {
 		t.Fatalf("unexpected member mention: %+v", e.Mentions[0])
 	}
 	if e.Mentions[1].ID != "bot2" || e.Mentions[1].Name != "天气君" || !e.Mentions[1].Bot || e.Mentions[1].IsYou {

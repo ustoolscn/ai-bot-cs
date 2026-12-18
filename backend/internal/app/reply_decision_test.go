@@ -604,20 +604,6 @@ func TestApplyAddresseeDecisionGate(t *testing.T) {
 			t.Fatalf("self-named bot missing is_you must not be penalized as other bot: %+v", missingIsYou)
 		}
 	})
-
-	t.Run("dedupeMentionExtra omits already rendered ordinary/staff mentions", func(t *testing.T) {
-		mentions := []qq.MentionTarget{{ID: "owner1", Name: "CooperAPI", Role: "owner"}}
-		if got := dedupeMentionExtra("@CooperAPI", mentions, "@CooperAPI owner"); got != "" {
-			t.Fatalf("expected redundant extra to be omitted, got %q", got)
-		}
-		if got := dedupeMentionExtra("美元吗", mentions, "@CooperAPI owner"); got != "@CooperAPI owner" {
-			t.Fatalf("expected stripped mention extra to be kept, got %q", got)
-		}
-		allMentions := []qq.MentionTarget{{Scope: "all"}}
-		if got := dedupeMentionExtra("系统维护通知", allMentions, "@全体成员"); got != "@全体成员" {
-			t.Fatalf("expected @全体成员 to be kept when stripped, got %q", got)
-		}
-	})
 }
 
 func TestInboxAddresseeWeightIntegration(t *testing.T) {
