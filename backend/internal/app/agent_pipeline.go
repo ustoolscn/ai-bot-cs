@@ -369,9 +369,6 @@ func (a *App) runAgent(ctx context.Context, in agentInput) agentOutput {
 		out.steps = append(out.steps, ms)
 		if final || len(res.ToolCalls) == 0 {
 			out.content = res.Content
-			if res.Searched && len(res.Sources) > 0 && !strings.Contains(out.content, res.Sources[0].URL) && strings.TrimSpace(out.content) != "" {
-				out.content = strings.TrimSpace(out.content) + "\n来源：" + res.Sources[0].URL
-			}
 			if rt.publishedURL != "" && !strings.Contains(out.content, rt.publishedURL) {
 				out.content = strings.TrimSpace(out.content + "\n" + rt.publishedURL)
 			}

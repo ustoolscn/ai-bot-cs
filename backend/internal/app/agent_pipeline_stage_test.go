@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
@@ -10,10 +11,41 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"ai-bot/backend/internal/agent"
 	"ai-bot/backend/internal/config"
+	"ai-bot/backend/internal/openai"
 )
+
+func TestSearchReplyKeepsRequestedLinkWithoutAddingSources(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"output":[
+			{"type":"web_search_call","status":"completed","action":{"sources":[{"url":"https://example.org/news"}]}},
+			{"type":"message","content":[{"type":"output_text","text":"下载地址 https://example.org/download"}]}
+		]}`)
+	}))
+	defer upstream.Close()
+	client := openai.New(upstream.URL, "", "test", 5*time.Second)
+	client.UseResponses = true
+	settings := agent.DefaultSettings()
+	settings.ToolsEnabled = false
+	out := (&App{}).runAgent(t.Context(), agentInput{
+		rt:               &turnRuntime{conversationType: "private", settings: settings},
+		client:           client,
+		requireWebSearch: true,
+		userContent:      "帮我查一下最新版的下载链接",
+	})
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	if out.content != "下载地址 https://example.org/download" {
+		t.Errorf("unexpected search reply: %q", out.content)
+	}
+	if prompt := out.messages[0].Content; !strings.Contains(prompt, "默认不附来源链接") || strings.Contains(prompt, "再回答并提供来源") {
+		t.Error("search prompt must make citations opt-in")
+	}
+}
 
 func TestStageDetailFormatters(t *testing.T) {
 	if got := formatContextStageDetail(6, true); got != "历史 6 条，含会话摘要" {

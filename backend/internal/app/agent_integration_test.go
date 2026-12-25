@@ -183,7 +183,7 @@ func (m *agentMock) handleChat(w http.ResponseWriter, body []byte) {
 	}
 	switch {
 	case strings.Contains(lastUser, "今天北京天气怎么样") && bytes.Contains(body, []byte("内置联网搜索")) && bytes.Contains(body, []byte("deepseek_web_search")) && !bytes.Contains(body, []byte(`"type":"function"`)):
-		io.WriteString(w, `{"choices":[{"message":{"content":"北京晴。","annotations":[{"type":"url_citation","url_citation":{"url":"https://weather.example/beijing","title":"天气"}}]}}]}`)
+		io.WriteString(w, `{"choices":[{"message":{"content":"北京晴。|||午后有风。","annotations":[{"type":"url_citation","url_citation":{"url":"https://weather.example/beijing","title":"天气"}}]}}]}`)
 	case strings.Contains(lastUser, "发成网页截图"):
 		reply("", []map[string]any{{"id": "shot", "type": "function", "function": map[string]any{"name": "render_html_image", "arguments": `{"html":"<h1>说明图</h1><p>第一步</p>"}`}}})
 	case hasTool && strings.Contains(lastUser, "人工"):
@@ -718,11 +718,19 @@ func TestAgentToolsMemoryAndLearning(t *testing.T) {
 		t.Fatal(err)
 	}
 	postQQWebhook(t, client, hook, botSecret, groupEventBody(t, "weather-event", "GROUP_MESSAGE_CREATE", "weather-question", "caller", "群友", "今天北京天气怎么样"))
-	eventually(t, 10*time.Second, "group receives verified search answer", func() (bool, error) {
+	eventually(t, 10*time.Second, "group receives only the two requested reply segments", func() (bool, error) {
 		var sent bool
-		err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM messages WHERE reply_to_message_id='weather-question' AND status='sent' AND content LIKE '%https://weather.example/beijing%')`).Scan(&sent)
+		err := pool.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(status='sent')
+			AND string_agg(content,'|' ORDER BY created_at)='北京晴。|午后有风。'
+			FROM messages WHERE reply_to_message_id='weather-question' AND event_type='AI_RESPONSE'`).Scan(&sent)
 		return sent, err
 	})
+	var searchRecorded bool
+	err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM message_stages s JOIN messages m ON m.id=s.message_id
+		WHERE m.platform_message_id='weather-question' AND s.detail LIKE '%已联网检索，1 个来源%')`).Scan(&searchRecorded)
+	if err != nil || !searchRecorded {
+		t.Fatalf("missing search diagnostics: recorded=%v err=%v", searchRecorded, err)
+	}
 	// A reply can span multiple QQ messages. A replay must leave their count unchanged.
 	var segmentsBeforeReplay int
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM messages WHERE reply_to_message_id='weather-question' AND event_type='AI_RESPONSE'`).Scan(&segmentsBeforeReplay); err != nil {

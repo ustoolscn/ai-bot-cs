@@ -110,7 +110,7 @@ func BuildSystemPrompt(in PromptInput) []string {
 	}
 
 	if in.WebSearchAvailable {
-		p1.WriteString("\n\n【联网搜索】本轮已开启内置联网搜索。涉及最新新闻、天气、公开公告等时效信息或用户要求上网核实时，先联网查询再回答并提供来源；未查到时直说。")
+		p1.WriteString("\n\n【联网搜索】本轮已开启内置联网搜索。涉及最新新闻、天气、公开公告等时效信息或用户要求上网核实时，先联网查询，再用自己的话回答，未查到时直说。默认不附来源链接、引用标记或参考列表。只有用户明确索要出处或链接时，才提供相应的已核实信息。")
 	}
 	if businessActive && in.ToolsAvailable {
 		if in.ConversationType == "group" {
